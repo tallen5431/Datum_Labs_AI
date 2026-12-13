@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Datum Labs AI plan</title>
+<meta name="claude:search" content="A product plan for a small-business assistant app: phone mockups of five screens (Today, Inbox, Email with quick replies, Clients, Money), the bottom navigation, a phased build order, and the colour and type rules. Reads like a product roadmap with app wireframes.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#0d1520);--ink:light-dark(#14202e,#e8edf3);--mute:light-dark(#5b6878,#9aa8b8);
+--navy:#1f3a5f;--navy2:light-dark(#e8eef6,#16263a);--line:light-dark(#dfe5ec,#26364a);
+--late:#e5484d;--soon:#d97706;--ok:#12805c;--card:light-dark(#fff,#132030);--screen:light-dark(#f4f6f9,#0f1a27)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Inter Tight",Inter,sans-serif;line-height:1.05;margin:0}
+h1{font-size:clamp(34px,5vw,52px)}h2{font-size:clamp(26px,3.4vw,36px);margin-bottom:10px}h3{font-size:19px;margin-bottom:6px}
+p{margin:0 0 12px;max-width:66ch}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.hero{background:var(--navy);color:#fff}
+.hero .wrap{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr);gap:clamp(24px,4vw,64px);align-items:center}
+.hero p{color:#d6e2f0;font-size:18px}
+.lead{font-size:20px!important;color:#fff!important;margin-top:16px}
+.next{margin-top:22px;display:grid;gap:10px}
+.next div{background:rgba(255,255,255,.08);border-radius:12px;padding:12px 14px;display:flex;gap:12px;align-items:baseline}
+.next b{font-family:"Inter Tight";font-size:22px;color:#9ec3ef;flex:none;width:1.2em}
+.next span{color:#e9f0f8}
+.links{display:flex;gap:8px;overflow-x:auto;padding:14px max(5vw,16px);border-bottom:1px solid var(--line);background:var(--bg)}
+.links a{flex:none;color:var(--ink);text-decoration:none;padding:8px 14px;border:1px solid var(--line);border-radius:999px;font-size:15px}
+.links a:hover,.links a:focus-visible{border-color:var(--navy);outline:none}
+/* phone */
+.phone{width:290px;flex:none;background:#0b1118;border-radius:38px;padding:10px;box-shadow:0 24px 50px -20px rgba(0,0,0,.45)}
+.scr{background:var(--screen);border-radius:30px;height:590px;overflow:hidden;display:flex;flex-direction:column;color:var(--ink);font-size:13px;line-height:1.4}
+.bar{padding:16px 16px 8px;background:var(--card);border-bottom:1px solid var(--line)}
+.bar .t{font:700 19px "Inter Tight"}.bar .s{color:var(--mute);font-size:12px}
+.body{flex:1;padding:10px;overflow:hidden;display:flex;flex-direction:column;gap:8px}
+.c{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:10px 12px}
+.row{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.who{font-weight:600}.sub{color:var(--mute)}
+.pill{display:inline-block;font-size:11px;font-weight:600;border-radius:999px;padding:1px 7px;border:1px solid currentColor;margin:3px 4px 0 0}
+.late{color:var(--late)}.soon{color:var(--soon)}.ok{color:var(--ok)}.nv{color:light-dark(var(--navy),#9ec3ef)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.stats div{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:8px;text-align:center}
+.stats b{display:block;font:700 24px "Inter Tight"}.stats span{font-size:11px;color:var(--mute)}
+.lbl{font-size:12px;font-weight:600;color:var(--mute);margin:4px 2px -2px}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:5px 10px;font-size:12px}
+.chip.on{background:var(--navy);color:#fff;border-color:var(--navy)}
+.btn{display:block;text-align:center;border-radius:10px;padding:8px;font-weight:600;font-size:13px;border:1px solid var(--line);background:var(--card)}
+.btn.p{background:var(--navy);color:#fff;border-color:var(--navy)}
+.tabs{display:grid;grid-template-columns:repeat(5,1fr);background:var(--card);border-top:1px solid var(--line);padding:6px 0 14px}
+.tabs div{text-align:center;font-size:10px;color:var(--mute)}
+.tabs svg{display:block;margin:0 auto 2px;width:20px;height:20px;stroke:currentColor;fill:none;stroke-width:1.8}
+.tabs .on{color:light-dark(var(--navy),#9ec3ef);font-weight:600}
+.swipe{display:flex;border-radius:14px;overflow:hidden}
+.swipe .c{border-radius:0;flex:1}
+.swipe i{font-style:normal;background:var(--ok);color:#fff;display:flex;align-items:center;padding:0 12px;font-size:12px;font-weight:600}
+.bubble{background:var(--navy2);border-radius:12px;padding:8px 10px}
+.track{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin-top:6px}.track i{display:block;height:100%}
+/* gallery */
+.gal{display:flex;gap:28px;overflow-x:auto;scroll-snap-type:x mandatory;padding:8px 2px 18px}
+.gal figure{margin:0;scroll-snap-align:start;flex:none;width:290px}
+.gal figcaption{margin-top:14px}
+.gal figcaption b{font:700 18px "Inter Tight";display:block;margin-bottom:4px}
+.gal figcaption span{color:var(--mute);font-size:15px}
+.galnav{display:flex;gap:8px;margin:4px 0 6px}
+.galnav button{width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--bg);color:var(--ink);font-size:20px;cursor:pointer}
+.galnav button:focus-visible{outline:2px solid var(--navy);outline-offset:2px}
+/* nav diagram */
+.navd{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-top:18px}
+.navd div{border:1px solid var(--line);border-radius:14px;padding:14px}
+.navd b{font:700 18px "Inter Tight";display:block}
+.navd span{color:var(--mute);font-size:14px}
+/* phases */
+.phases{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:18px}
+.ph{border-top:4px solid var(--navy);padding-top:14px}
+.ph.p2{border-color:#4f7cb3}.ph.p3{border-color:#9ab3d3}
+.ph .when{color:var(--mute);font-size:14px;margin-bottom:10px}
+.ph ul{list-style:none;padding:0;margin:0;display:grid;gap:10px}
+.ph li{background:var(--navy2);border-radius:12px;padding:10px 12px}
+.ph li b{display:block}
+.ph li span{color:var(--mute);font-size:14px}
+.size{float:right;font-size:12px;font-weight:600;color:light-dark(var(--navy),#9ec3ef)}
+.alt{background:var(--navy2)}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(18px,3vw,40px)}
+.sw{display:flex;gap:10px;flex-wrap:wrap;margin:10px 0 18px}
+.sw div{width:120px}
+.sw i{display:block;height:56px;border-radius:12px;border:1px solid var(--line)}
+.sw div:last-child i{border:2px dashed light-dark(#9ab3d3,#4f7cb3)}
+.sw span{font-size:13px;color:var(--mute)}
+.rules{display:grid;gap:10px;padding:0;margin:0;list-style:none}
+.rules li{padding:12px 14px;border:1px solid var(--line);border-radius:12px;background:var(--bg)}
+.rules b{display:block}
+.qs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}
+.qs div{border:1px solid var(--line);border-radius:14px;padding:14px}
+.qs b{display:block;margin-bottom:4px}.qs span{color:var(--mute);font-size:15px}
+.note{font-size:13px;color:var(--mute);margin-top:8px}
+@media(max-width:900px){.hero .wrap{grid-template-columns:1fr}.hero .phone{margin:0 auto}.navd{grid-template-columns:repeat(2,minmax(0,1fr))}.phases,.grid2,.qs{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){.gal{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+
+<header class="band hero">
+  <div class="wrap">
+    <div>
+      <h1>Datum Labs AI: open it, see who's waiting, answer in two taps</h1>
+      <p class="lead">The app should open on a <b>Today</b> screen, not the inbox. Today answers three questions at a glance: who is waiting on you, what is due, and what is new. Everything else is one tap away.</p>
+      <p>Build next, in this order:</p>
+      <div class="next">
+        <div><b>1</b><span><b>Auto-clear replied emails.</b> Read the Sent folder so "waiting" disappears the moment you reply from any device. Right now you have to tap Mark done.</span></div>
+        <div><b>2</b><span><b>Today screen and morning digest.</b> The home screen above, plus one push at 7:30 each morning with the same summary.</span></div>
+        <div><b>3</b><span><b>Quick replies.</b> Three one-tap reply ideas on every email that needs an answer, plus snooze and swipe to finish.</span></div>
+      </div>
+    </div>
+    <div class="phone" aria-label="Today screen mockup">
+      <div class="scr" id="today"></div>
+    </div>
+  </div>
+</header>
+
+<nav class="links" aria-label="Sections">
+  <a href="#screens">Screens</a><a href="#layout">Layout</a><a href="#build">Build order</a><a href="#look">Look and feel</a><a href="#rules">Ground rules</a><a href="#decide">Your decisions</a>
+</nav>
+
+<section class="band" id="screens">
+  <div class="wrap">
+    <h2>Five screens, all usable one-handed</h2>
+    <p>Each screen has one job. Big tap targets, the important thing at the top, and red only when something is late.</p>
+    <div class="galnav"><button id="prev" aria-label="Previous screen">‹</button><button id="next" aria-label="Next screen">›</button></div>
+    <div class="gal" id="gal"></div>
+    <p class="note">Names, companies and amounts in the mockups are made-up examples.</p>
+  </div>
+</section>
+
+<section class="band alt" id="layout">
+  <div class="wrap">
+    <h2>Five tabs along the bottom, within thumb reach</h2>
+    <p>The Sync button goes away: mail syncs on its own every few minutes, and you can pull down on any list to refresh. Settings move out of the <code>.env</code> file and into the app.</p>
+    <div class="navd" id="navd"></div>
+  </div>
+</section>
+
+<section class="band" id="build">
+  <div class="wrap">
+    <h2>Build order: quick wins first, then clients, then money</h2>
+    <p>Each phase is useful on its own, so you can stop at any point and still have a better tool. Sizes are rough: S is an evening, M is a few sessions, L is a bigger project.</p>
+    <div class="phases" id="phases"></div>
+  </div>
+</section>
+
+<section class="band alt" id="look">
+  <div class="wrap grid2">
+    <div>
+      <h2>Calm navy, and red only for late</h2>
+      <p>Keep the navy the app already uses as the one brand colour. Priority colours mean one thing each, everywhere, so you can read a screen without reading the words.</p>
+      <div class="sw" id="sw"></div>
+    </div>
+    <div>
+      <h3>Type and spacing</h3>
+      <ul class="rules">
+        <li><b>Inter Tight for titles, Inter for text</b>Text 16px, never smaller than 13px. Titles bold and short.</li>
+        <li><b>Cards with plenty of air</b>Rounded corners, one idea per card. The sender's name is the first thing your eye lands on.</li>
+        <li><b>Buttons at least 44px tall</b>Big enough for a thumb. One filled navy button per screen for the main action; the rest outlined.</li>
+        <li><b>Dark mode follows your phone</b>The same layout and colours, adjusted for night.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="rules">
+  <div class="wrap">
+    <h2>Ground rules the app keeps</h2>
+    <ul class="rules" id="ground"></ul>
+  </div>
+</section>
+
+<section class="band alt" id="decide">
+  <div class="wrap">
+    <h2>Four decisions for you</h2>
+    <p>Defaults are filled in. Change any of them before I build phase 1.</p>
+    <div class="qs" id="qs"></div>
+  </div>
+</section>
+
+<script>
+{
+const ic = {
+  today:'<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/></svg>',
+  inbox:'<svg viewBox="0 0 24 24"><path d="M3 13l3-8h12l3 8v6H3z"/><path d="M3 13h5l1 3h6l1-3h5"/></svg>',
+  clients:'<svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-4 3.4-6 6.5-6s5.7 2 6.5 6"/><circle cx="17" cy="9" r="2.5"/><path d="M17 14c2.3 0 4 1.6 4.5 4.5"/></svg>',
+  money:'<svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/></svg>',
+  more:'<svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg>'
+};
+const tabs = on => '<div class="tabs">'+[['today','Today'],['inbox','Inbox'],['clients','Clients'],['money','Money'],['more','More']]
+  .map(([k,l])=>`<div class="${k===on?'on':''}">${ic[k]}${l}</div>`).join('')+'</div>';
+const bar = (t,s) => `<div class="bar"><div class="t">${t}</div><div class="s">${s}</div></div>`;
+
+const screens = {
+today: bar('Good morning, TJ','Sunday · synced 2 min ago') + `<div class="body">
+  <div class="stats"><div><b class="late">3</b><span>waiting on you</span></div><div><b class="soon">2</b><span>due this week</span></div><div><b>5</b><span>new today</span></div></div>
+  <div class="lbl">Reply next (longest wait first)</div>
+  <div class="c"><div class="row"><span class="who">Mark Ellis · Ridgeway Eng.</span><span class="late">2d 6h</span></div><div class="sub">Asking for revised drawings before Tuesday's review.</div></div>
+  <div class="c"><div class="row"><span class="who">Jane Park</span><span class="late">1d 3h</span></div><div class="sub">Wants a quote for 3 calibration units by Friday.</div></div>
+  <div class="c"><div class="row"><span class="who">Acme Supply</span><span class="nv">5h</span></div><div class="sub">Confirming the delivery address for order 8812.</div></div>
+  <div class="lbl">Due</div>
+  <div class="c"><div class="row"><span><span class="dot" style="background:var(--soon)"></span>Send quote to Jane Park</span><span class="soon">Fri</span></div></div>
+</div>` + tabs('today'),
+
+inbox: bar('Inbox','Swipe right to finish · left to snooze') + `<div class="body">
+  <div class="chips"><span class="chip on">Needs you · 3</span><span class="chip">All</span><span class="chip">Snoozed</span><span class="chip">Done</span></div>
+  <div class="swipe"><div class="c"><div class="row"><span class="who">Mark Ellis</span><span class="sub">Fri</span></div><div>Revised drawings for review</div><span class="pill late">waiting 2d</span><span class="pill soon">high</span></div><i>✓ Done</i></div>
+  <div class="c"><div class="row"><span class="who">Jane Park</span><span class="sub">Sat</span></div><div>Need a quote</div><span class="pill late">waiting 1d</span><span class="pill nv">quote</span><div class="sub" style="margin-top:4px">Quote for 3 calibration units by Friday.</div></div>
+  <div class="c"><div class="row"><span class="who">Acme Supply</span><span class="sub">9:14</span></div><div>Delivery address for #8812</div><span class="pill nv">waiting 5h</span><span class="pill">vendor</span></div>
+  <div class="c" style="opacity:.7"><div class="row"><span class="who">Zoho</span><span class="sub">8:02</span></div><div>Your monthly storage report</div><span class="pill sub">low · from Notification folder</span></div>
+</div>` + tabs('inbox'),
+
+email: bar('Need a quote','Jane Park · waiting 1d 3h') + `<div class="body">
+  <div class="c"><div class="lbl" style="margin:0 0 4px">Summary</div>Jane wants a quote for 3 calibration units, delivered by Friday the 18th.<div><span class="pill late">waiting 1d</span><span class="pill soon">due Fri</span><span class="pill nv">quote</span></div></div>
+  <div class="lbl">Quick replies, tap one to draft</div>
+  <div class="chips"><span class="chip on">Yes, quote by Wed</span><span class="chip">Need unit specs</span><span class="chip">Can't meet Friday</span></div>
+  <div class="c bubble" style="border:0">Hi Jane, thanks for reaching out. We can do 3 units. I'll send a full quote by Wednesday so you have it well before Friday.<br><br>Best regards,<br>TJ Allen</div>
+  <div class="row" style="gap:6px"><span class="btn p" style="flex:1">Save to Drafts</span><span class="btn" style="flex:1">Copy</span></div>
+  <div class="row" style="gap:6px"><span class="btn" style="flex:1">Snooze</span><span class="btn" style="flex:1">Done</span><span class="btn" style="flex:1">Email</span></div>
+</div>` + tabs('inbox'),
+
+clients: bar('Ridgeway Engineering','Mark Ellis · 14 emails since March') + `<div class="body">
+  <div class="stats"><div><b>2</b><span>open items</span></div><div><b class="late">2d</b><span>since they wrote</span></div><div><b>$8.4k</b><span>quoted this year</span></div></div>
+  <div class="lbl">Open</div>
+  <div class="c"><span class="dot" style="background:var(--late)"></span>Send revised drawings</div>
+  <div class="c"><span class="dot" style="background:var(--soon)"></span>Follow up on quote Q-0412 (sent 6 days ago)</div>
+  <div class="lbl">History</div>
+  <div class="c"><div class="row"><span class="who">Revised drawings</span><span class="sub">Fri</span></div><div class="sub">They need updates before Tuesday's review.</div></div>
+  <div class="c"><div class="row"><span class="who">You: Quote Q-0412</span><span class="sub">Dec 7</span></div><div class="sub">Sent $4,200 quote for fixture design.</div></div>
+</div>` + tabs('clients'),
+
+money: bar('Money','Quotes and invoices found in your email') + `<div class="body">
+  <div class="stats"><div><b class="late">$1.9k</b><span>overdue to you</span></div><div><b>$6.1k</b><span>quotes open</span></div><div><b class="ok">$3.2k</b><span>paid this month</span></div></div>
+  <div class="lbl">Overdue</div>
+  <div class="c"><div class="row"><span class="who">INV-1042 · Lakeview Labs</span><span class="late">12 days</span></div><div class="row"><span class="sub">$1,900</span><span class="nv">Draft a reminder</span></div></div>
+  <div class="lbl">Quotes waiting for an answer</div>
+  <div class="c"><div class="row"><span class="who">Q-0412 · Ridgeway</span><span class="soon">6 days</span></div><div class="sub">$4,200</div><div class="track"><i style="width:60%;background:var(--soon)"></i></div></div>
+  <div class="c"><div class="row"><span class="who">Q-0415 · Jane Park</span><span class="sub">draft</span></div><div class="sub">$1,900 · due to send Wed</div><div class="track"><i style="width:20%;background:var(--navy)"></i></div></div>
+</div>` + tabs('money')
+};
+document.getElementById('today').innerHTML = screens.today;
+
+const gal = [
+  ['today','Today','Opens here. Who’s waiting, longest first, then what’s due. The morning digest sends this same view as a notification.'],
+  ['inbox','Inbox','Only what needs you, by default. Swipe right to finish, left to snooze. Mail Zoho files away in Notification or Newsletter still shows up here, greyed out.'],
+  ['email','Email','Summary first, then three reply ideas. Tap one, adjust it, then save it to Drafts or copy it. The full email is one tap away.'],
+  ['clients','Clients','Built automatically from your mail. Each client page shows open items, history, and quotes you’re waiting on.'],
+  ['money','Money','Invoice numbers and amounts are pulled from your email, so you can see what’s overdue and which quotes haven’t had an answer.']
+];
+const g = document.getElementById('gal');
+g.innerHTML = gal.map(([k,t,d])=>`<figure><div class="phone"><div class="scr">${screens[k]}</div></div><figcaption><b>${t}</b><span>${d}</span></figcaption></figure>`).join('');
+const step = d => { const f = g.querySelector('figure'); g.scrollBy({left:d*(f.offsetWidth+28),behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'}); };
+document.getElementById('prev').addEventListener('click',()=>step(-1));
+document.getElementById('next').addEventListener('click',()=>step(1));
+g.tabIndex = 0;
+g.addEventListener('keydown',e=>{ if(e.key==='ArrowRight'){step(1);e.preventDefault()} if(e.key==='ArrowLeft'){step(-1);e.preventDefault()} });
+
+document.getElementById('navd').innerHTML = [
+  ['Today','Home: who’s waiting, what’s due, what’s new.'],
+  ['Inbox','Needs you, All, Snoozed, Done. Search at the top.'],
+  ['Clients','A page for every person and company you deal with.'],
+  ['Money','Quotes and invoices: open, overdue, paid.'],
+  ['More','Tasks, Ask your inbox, Settings, connection status.']
+].map(([t,d])=>`<div><b>${t}</b><span>${d}</span></div>`).join('');
+
+const phases = [
+  ['p1','Phase 1: inbox that never lets anyone wait','Next, about 1 to 2 weeks of sessions',[
+    ['Auto-clear replied emails','Read the Sent folder; when you reply from anywhere, the waiting timer stops.','S'],
+    ['Watch Notification and Newsletter folders','Nothing Zoho files away gets missed. Shown greyed out unless it’s important.','S'],
+    ['Today screen and bottom tabs','The new home screen and navigation.','M'],
+    ['Morning digest','One push each morning with the Today summary.','S'],
+    ['Quick replies, snooze and swipe','Three one-tap reply ideas, snooze until a set time, swipe to finish.','M'],
+    ['Settings page','Change folders, reminder hours and context in the app instead of the .env file.','M']]],
+  ['p2','Phase 2: know your clients','After phase 1 has been in daily use',[
+    ['Client pages','Grouped automatically by email address and company domain.','M'],
+    ['Follow-up tracking','You sent something important and got no answer in N days: nudge.','M'],
+    ['Search and Ask your inbox','“What did Ridgeway say about the delivery date?” answered from your stored mail.','M'],
+    ['Learns your style','Uses your past sent replies as examples so drafts sound like you.','S']]],
+  ['p3','Phase 3: the money side','When the first two feel solid',[
+    ['Quotes and invoices tracker','Numbers and amounts pulled from mail, with status and age.','L'],
+    ['Payment reminders','Polite reminder drafts for overdue invoices.','S'],
+    ['Meeting requests','Spots “can we meet?” and suggests your free times.','M'],
+    ['Weekly report','Friday summary: replies sent, average wait, money in and out.','S']]]
+];
+document.getElementById('phases').innerHTML = phases.map(([c,t,w,items])=>`<div class="ph ${c}"><h3>${t}</h3><div class="when">${w}</div><ul>${items.map(([b,s,z])=>`<li><span class="size">${z}</span><b>${b}</b><span>${s}</span></li>`).join('')}</ul></div>`).join('');
+
+document.getElementById('sw').innerHTML = [
+  ['var(--navy)','Navy: brand, main button'],['var(--late)','Red: late or overdue'],['var(--soon)','Amber: due soon, high'],['var(--ok)','Green: paid, done'],['var(--navy2)','Soft blue: AI text, drafts']
+].map(([c,l])=>`<div><i style="background:${c}"></i><span>${l}</span></div>`).join('');
+
+document.getElementById('ground').innerHTML = [
+  ['It never sends email on its own','Drafts go to your Zoho Drafts folder. You press send.'],
+  ['Your mail stays on your machines','Summaries come from your own Ollama on your desktop. No cloud AI reads your email.'],
+  ['Nothing is lost when the desktop sleeps','Mail is saved straight away and summarized once the AI is back.'],
+  ['Read-only on your mailbox','Never marks anything as read, moves or deletes it. Done and snooze live only in the app.'],
+  ['One alert per thing','A notification for each urgent email and one reminder per overdue reply, never repeats.']
+].map(([b,s])=>`<li><b>${b}</b>${s}</li>`).join('');
+
+document.getElementById('qs').innerHTML = [
+  ['Morning digest time','Default: 7:30 am on weekdays. Weekends too, or weekdays only?'],
+  ['When does a reply count as late?','Default: 24 hours. Maybe 4 hours for urgent clients, 48 for everything else?'],
+  ['What counts as done?','Default: done automatically once you reply. Or always tap Done yourself?'],
+  ['Money tab','Do you send quotes and invoices by email (the tab can read them), or from Zoho Invoice or Books (it could connect there directly)?']
+].map(([b,s])=>`<div><b>${b}</b><span>${s}</span></div>`).join('');
+}
+</script>
+</body>
+</html>
