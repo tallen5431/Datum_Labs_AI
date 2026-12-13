@@ -196,3 +196,8 @@ def test_done_email_not_reminded(ctx):
     poller.triage_pending()
     store.set_status(store.inbox()[0]["id"], "done")
     assert poller.remind_overdue() == 0
+
+
+def test_clean_secret_strips_paste_markers():
+    from config import clean_secret
+    assert clean_secret("\x1b[200~abcd efgh ijkl\x1b[201~\r") == "abcdefghijkl"

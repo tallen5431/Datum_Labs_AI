@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import dataclass, field
 
 import sys
@@ -16,6 +17,11 @@ import sys
 logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                     format="[%(asctime)s] %(levelname)s in %(module)s: %(message)s")
 logger = logging.getLogger("datum_labs_ai")
+
+
+def clean_secret(value: str) -> str:
+    """Drop terminal paste markers (ESC[200~ / ESC[201~), control chars and spaces."""
+    return re.sub(r"\x1b\[20[01]~|[\x00-\x20\x7f]", "", value or "")
 
 
 def _int(name: str, default: int) -> int:
@@ -93,7 +99,7 @@ def load_settings() -> Settings:
             host=os.getenv("MAIL_IMAP_HOST", "").strip(),
             port=_int("MAIL_IMAP_PORT", 993),
             user=os.getenv("MAIL_USER", "").strip(),
-            password=os.getenv("MAIL_PASSWORD", ""),
+            password=clean_secret(os.getenv("MAIL_PASSWORD", "")),
             folder=os.getenv("MAIL_FOLDER", "INBOX"),
             drafts_folder=os.getenv("MAIL_DRAFTS_FOLDER", "Drafts"),
             lookback_days=max(1, _int("MAIL_LOOKBACK_DAYS", 7)),

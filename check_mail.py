@@ -38,6 +38,9 @@ def main() -> int:
         conn.login(m.user, m.password)
     except imaplib.IMAP4.error as exc:
         print(f"Login refused: {exc}")
+        n = len(m.password)
+        print(f"The password in .env is {n} characters long"
+              + ("." if n == 12 else " - Zoho app passwords are 12, so it is probably mistyped or pasted twice."))
         print("Check: IMAP Access is ON in Zoho Mail settings, the app password has no "
               "spaces, and MAIL_IMAP_HOST matches your Zoho region (.com/.eu/.in/.com.au).")
         return 2
