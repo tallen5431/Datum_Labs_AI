@@ -201,3 +201,15 @@ def test_done_email_not_reminded(ctx):
 def test_clean_secret_strips_paste_markers():
     from config import clean_secret
     assert clean_secret("\x1b[200~abcd efgh ijkl\x1b[201~\r") == "abcdefghijkl"
+
+
+def test_load_env_file_respects_existing(tmp_path, monkeypatch):
+    from config import load_env_file
+    f = tmp_path / ".env"
+    f.write_text('\ufeffMAIL_USER = a@b.com\r\nPORT=1\nMAIL_PASSWORD="x y"\n# c\n')
+    monkeypatch.setenv("PORT", "9")
+    monkeypatch.setenv("MAIL_USER", "")
+    monkeypatch.delenv("MAIL_PASSWORD", raising=False)
+    assert load_env_file(str(f))
+    import os
+    assert (os.environ["PORT"], os.environ["MAIL_USER"], os.environ["MAIL_PASSWORD"]) == ("9", "a@b.com", "x y")

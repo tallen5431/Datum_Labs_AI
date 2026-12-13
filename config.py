@@ -19,6 +19,34 @@ logging.basicConfig(level=logging.INFO, stream=sys.stdout,
 logger = logging.getLogger("datum_labs_ai")
 
 
+ENV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+
+
+def load_env_file(path: str = ENV_FILE) -> bool:
+    """Read KEY=VALUE lines from .env into os.environ.
+
+    A variable already set to a non-empty value (e.g. HOST/PORT from the server
+    manager) wins. Done here, not only in Start.sh, so the settings apply
+    however the app is launched.
+    """
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            lines = fh.read().splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key, val = key.strip(), val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in "\"'":
+            val = val[1:-1]
+        if key and not os.environ.get(key):
+            os.environ[key] = val
+    return True
+
+
 def clean_secret(value: str) -> str:
     """Drop terminal paste markers (ESC[200~ / ESC[201~), control chars and spaces."""
     return re.sub(r"\x1b\[20[01]~|[\x00-\x20\x7f]", "", value or "")

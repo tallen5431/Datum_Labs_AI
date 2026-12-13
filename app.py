@@ -165,6 +165,11 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
 
 
 def main() -> None:
+    from config import ENV_FILE, load_env_file
+    if load_env_file():
+        logger.info("Loaded settings from %s", ENV_FILE)
+    else:
+        logger.warning("No .env file at %s - copy .env.example to .env and fill it in", ENV_FILE)
     settings = load_settings()
     app = create_app(settings)
     logger.info("Datum Labs AI on %s:%s", settings.host, settings.port)

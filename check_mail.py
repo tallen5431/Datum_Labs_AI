@@ -10,24 +10,11 @@ from __future__ import annotations
 import imaplib
 import os
 import sys
-from pathlib import Path
-
-
-def load_env(path: Path) -> None:
-    if not path.exists():
-        return
-    for line in path.read_text().splitlines():
-        if line.strip() and not line.lstrip().startswith("#") and "=" in line:
-            k, v = line.split("=", 1)
-            v = v.strip()
-            if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
-                v = v[1:-1]
-            os.environ.setdefault(k.strip(), v)
 
 
 def main() -> int:
-    load_env(Path(__file__).with_name(".env"))
-    from config import load_settings
+    from config import load_env_file, load_settings
+    load_env_file()
     m = load_settings().mail
     if not m.configured:
         print("Set MAIL_IMAP_HOST, MAIL_USER and MAIL_PASSWORD in .env first.")
