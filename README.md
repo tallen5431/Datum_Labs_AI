@@ -27,12 +27,16 @@ A private, phone-friendly assistant for running Datum Labs. It starts with email
 
 ## Setup
 
-1. **Get an app password for your mailbox.** Use one rather than your main password.
-   - **Microsoft 365 / Outlook:** IMAP with a password is switched off by Microsoft for most
-     tenants. Tell Claude and it will add the Microsoft Graph (OAuth) connector.
-   - **Google Workspace:** turn on 2-step verification, then create an App Password.
-     Use `MAIL_IMAP_HOST=imap.gmail.com` and `MAIL_DRAFTS_FOLDER=[Gmail]/Drafts`.
-   - **Zoho, GoDaddy, Namecheap, etc.:** look up the IMAP host in your provider's help pages.
+1. **Set up Zoho Mail (your provider):**
+   - In Zoho Mail on the web, open **Settings → Mail Accounts → IMAP Access** and turn IMAP
+     **on**.
+   - In your Zoho account (accounts.zoho.com), open **Security → App Passwords**, create one
+     named "Datum Labs AI" and copy it with no spaces. Zoho only shows it once. This keeps your
+     main password out of the app, and you can revoke it at any time.
+   - In `.env`: `MAIL_IMAP_HOST=imappro.zoho.com` (use `.eu`, `.in` or `.com.au` if you log in
+     to Zoho at one of those addresses), `MAIL_USER=` your full email address,
+     `MAIL_PASSWORD=` the app password.
+   - Check it works: `.venv/bin/python check_mail.py`
 2. `cp .env.example .env` and fill it in. `.env` is git-ignored, so keep secrets there.
 3. Run `./Start.sh` (or `Start.bat` on Windows). It uses port 8075 by default, so it can run
    next to Ollama Chat on 8070. You can also add it as a card in the HTTP Server Manager.
