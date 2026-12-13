@@ -10,7 +10,10 @@ import logging
 import os
 from dataclasses import dataclass, field
 
-logging.basicConfig(level=logging.INFO,
+import sys
+
+# stdout, not stderr: the HTTP Server Manager labels every stderr line [ERR].
+logging.basicConfig(level=logging.INFO, stream=sys.stdout,
                     format="[%(asctime)s] %(levelname)s in %(module)s: %(message)s")
 logger = logging.getLogger("datum_labs_ai")
 

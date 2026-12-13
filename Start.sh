@@ -20,11 +20,21 @@ if ! "$VENV_PY" -m pip install -q -r requirements.txt; then
 fi
 
 # Load .env if present (values already in the environment win).
+# Tolerates Windows line endings, spaces around '=', and quoted values.
 if [[ -f "$APP_DIR/.env" ]]; then
-  while IFS='=' read -r key val; do
-    [[ -z "$key" || "$key" =~ ^[[:space:]]*# ]] && continue
-    [[ -z "${!key:-}" ]] && export "$key=$val"
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line="${line%$'\r'}"
+    [[ "$line" =~ ^[[:space:]]*(#|$) ]] && continue
+    [[ "$line" == *=* ]] || continue
+    key="${line%%=*}"; key="${key//[[:space:]]/}"
+    val="${line#*=}"; val="${val#"${val%%[![:space:]]*}"}"
+    if [[ "$val" =~ ^\"(.*)\"$ || "$val" =~ ^\'(.*)\'$ ]]; then val="${BASH_REMATCH[1]}"; fi
+    [[ "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || continue
+    if [[ -z "${!key:-}" ]]; then export "$key=$val"; fi
   done < "$APP_DIR/.env"
+  echo "[SETUP] Loaded settings from .env"
+else
+  echo "[WARN] No .env file - copy .env.example to .env and fill it in."
 fi
 
 export PYTHONUNBUFFERED=1
