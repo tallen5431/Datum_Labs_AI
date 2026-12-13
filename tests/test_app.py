@@ -12,13 +12,20 @@ from ollama_client import parse_json_reply
 from store import Store
 
 
+def ago(**kw):
+    import datetime as _dt
+    from email.utils import format_datetime
+    return format_datetime(_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(**kw))
+
+
 def raw_email(subject="Need a quote", body="Can you quote 3 units by Friday?",
-              mid="<abc@client.com>", html=None):
+              mid="<abc@client.com>", html=None, date=None):
     m = EmailMessage()
     m["From"] = "Jane Client <Jane@Client.com>"
     m["To"] = "owner@datum.test"
     m["Subject"] = subject
-    m["Date"] = "Fri, 11 Dec 2026 09:30:00 -0500"
+    # 30 hours old: past the 24h reminder line, inside the 48h alert window.
+    m["Date"] = date or ago(hours=30)
     m["Message-ID"] = mid
     m.set_content(body)
     if html:
@@ -82,7 +89,7 @@ def ctx(tmp_path, monkeypatch):
 
 
 def test_parse_message_and_html_fallback():
-    item = parse_message("7", raw_email())
+    item = parse_message("7", raw_email(date="Fri, 11 Dec 2026 09:30:00 -0500"))
     assert item.sender_email == "jane@client.com"
     assert item.subject == "Need a quote"
     assert "3 units" in item.body
@@ -236,12 +243,12 @@ from store import norm_subject
 
 
 def sent_raw(subject="Re: Need a quote", to="jane@client.com", in_reply_to="<abc@client.com>",
-             date="Sat, 12 Dec 2026 10:00:00 -0500"):
+             date=None):
     m = EmailMessage()
     m["From"] = "owner@datum.test"
     m["To"] = to
     m["Subject"] = subject
-    m["Date"] = date
+    m["Date"] = date or ago(hours=1)
     if in_reply_to:
         m["In-Reply-To"] = in_reply_to
         m["References"] = in_reply_to
@@ -269,7 +276,7 @@ def test_reply_in_sent_folder_closes_email_once(ctx):
     mail.sent = [parse_sent_headers(sent_raw())]
     poller.sync_once()
     row = store.get(eid)
-    assert row["status"] == "done" and row["replied_at"].startswith("2026-12-12T15:00")
+    assert row["status"] == "done" and row["replied_at"] > row["received_at"]
     assert store.waiting() == []
     # Reopened by hand: stays open even though the sent reply is still there.
     store.set_status(eid, "open")
@@ -286,7 +293,7 @@ def test_reply_matched_by_subject_when_headers_missing(ctx):
 
 def test_sent_before_email_arrived_does_not_count(ctx):
     app, store, mail, llm, sent = ctx
-    mail.sent = [parse_sent_headers(sent_raw(in_reply_to=None, date="Thu, 10 Dec 2026 10:00:00 -0500"))]
+    mail.sent = [parse_sent_headers(sent_raw(in_reply_to=None, date=ago(days=3)))]
     app.config["POLLER"].sync_once()
     assert store.inbox("done") == []
 
@@ -435,3 +442,16 @@ def test_mail_client_against_fake_imap():
         mc.fetch_recent(set(), "Missing")
     mc.save_draft({"subject": "Need a quote", "sender_email": "jane@client.com"}, "Hi")
     assert box.appended == ["Drafts"]
+
+
+def test_old_mail_arrives_quietly(ctx):
+    """A first sync reading back a month must not push a burst of old alerts."""
+    app, store, mail, llm, sent = ctx
+    mail.raws = [raw_email("Old quote", mid="<old@x>", date=ago(days=10)),
+                 raw_email("Ancient", mid="<anc@x>", date=ago(days=25))]
+    app.config["POLLER"].sync_once()
+    assert len(store.inbox()) == 2
+    assert [a for a in sent if a[1].startswith("[")] == []           # no new-mail alerts
+    reminders = [a[1] for a in sent if a[1].startswith("Still waiting")]
+    assert len(reminders) == 1                                        # 10-day one only; 25-day is past the cap
+    assert len(store.waiting()) == 2                                  # both still shown as owed

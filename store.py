@@ -224,12 +224,15 @@ class Store:
         return self._rows("SELECT * FROM emails WHERE received_at >= ? ORDER BY received_at DESC",
                           (since.astimezone(dt.timezone.utc).isoformat(),))
 
-    def overdue_replies(self, hours: int) -> List[Dict[str, Any]]:
-        """Open emails that need a reply and have waited longer than `hours`, not yet reminded."""
-        cutoff = (utcnow() - dt.timedelta(hours=hours)).isoformat()
+    def overdue_replies(self, hours: int, max_days: int = 14) -> List[Dict[str, Any]]:
+        """Open emails needing a reply that have waited longer than `hours` (but not more
+        than `max_days`), not yet reminded."""
+        now = utcnow()
+        cutoff = (now - dt.timedelta(hours=hours)).isoformat()
+        oldest = (now - dt.timedelta(days=max_days)).isoformat()
         return self._rows(
             """SELECT * FROM emails WHERE status='open' AND needs_reply=1 AND reminded=0
-               AND received_at < ? ORDER BY received_at""", (cutoff,))
+               AND received_at < ? AND received_at >= ? ORDER BY received_at""", (cutoff, oldest))
 
     def mark_reminded(self, email_id: int) -> None:
         self._exec("UPDATE emails SET reminded=1 WHERE id=?", (email_id,))

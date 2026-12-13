@@ -18,6 +18,12 @@ from mail import MailClient
 from ollama_client import OllamaClient
 from store import Store, utcnow
 
+# Mail older than this when first seen (e.g. a first sync that reads back a month)
+# is filed quietly: no "new email" push. Reminders stop for replies older than
+# REMIND_MAX_DAYS: by then a push is noise, and the red badge is still there.
+ALERT_MAX_AGE = dt.timedelta(hours=48)
+REMIND_MAX_DAYS = 14
+
 DAYS = {"mon-fri": range(0, 5), "weekdays": range(0, 5), "daily": range(0, 7),
         "every day": range(0, 7)}
 
@@ -87,6 +93,7 @@ class Poller:
             self.store.set_triage(row["id"], result)
             done += 1
             if (not row.get("notified") and row.get("status") == "open"
+                    and _age(row) <= ALERT_MAX_AGE
                     and notify.should_notify(result["priority"], self.settings.notify_min_priority)):
                 notify.send(self.settings.ntfy_url,
                             f"[{result['priority'].upper()}] {row['sender_name']}: {row['subject']}",
@@ -97,7 +104,7 @@ class Poller:
 
     def remind_overdue(self) -> int:
         """Push a nudge for each reply owed longer than REPLY_REMIND_HOURS (once each)."""
-        rows = self.store.overdue_replies(self.settings.reply_remind_hours)
+        rows = self.store.overdue_replies(self.settings.reply_remind_hours, REMIND_MAX_DAYS)
         for row in rows:
             notify.send(self.settings.ntfy_url,
                         f"Still waiting on you: {row['sender_name']}",
@@ -150,6 +157,13 @@ class Poller:
 
     def stop(self) -> None:
         self._stop.set()
+
+
+def _age(row: dict) -> dt.timedelta:
+    try:
+        return utcnow() - dt.datetime.fromisoformat(row["received_at"])
+    except (KeyError, TypeError, ValueError):
+        return dt.timedelta(0)
 
 
 def wait_text(received_at: str, now: Optional[dt.datetime] = None) -> str:

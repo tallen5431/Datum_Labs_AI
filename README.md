@@ -71,7 +71,7 @@ All settings are in `.env.example`. The main ones:
 | Variable | Default | Purpose |
 |---|---|---|
 | `POLL_MINUTES` | 5 | How often to check mail |
-| `MAIL_LOOKBACK_DAYS` | 7 | How far back the first sync reads |
+| `MAIL_LOOKBACK_DAYS` | 30 | How far back to read; older mail arrives without push alerts |
 | `NOTIFY_MIN_PRIORITY` | high | Push for `urgent`, `high` or `normal` and above |
 | `REPLY_REMIND_HOURS` | 24 | When a reply counts as overdue (red badge and one reminder) |
 | `MAIL_FOLDERS` | INBOX,Notification,Newsletter | Folders to watch; INBOX must come first |

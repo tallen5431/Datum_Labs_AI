@@ -81,7 +81,7 @@ class MailSettings:
     folders: tuple = ("INBOX",)          # every folder to watch; INBOX first
     sent_folder: str = "Sent"
     drafts_folder: str = "Drafts"
-    lookback_days: int = 7
+    lookback_days: int = 30
     max_per_sync: int = 50
 
     @property
@@ -142,7 +142,7 @@ def load_settings() -> Settings:
             folders=_list("MAIL_FOLDERS", "INBOX,Notification,Newsletter"),
             sent_folder=os.getenv("MAIL_SENT_FOLDER", "Sent").strip(),
             drafts_folder=os.getenv("MAIL_DRAFTS_FOLDER", "Drafts"),
-            lookback_days=max(1, _int("MAIL_LOOKBACK_DAYS", 7)),
+            lookback_days=max(1, _int("MAIL_LOOKBACK_DAYS", 30)),
             max_per_sync=max(1, _int("MAIL_MAX_PER_SYNC", 50)),
         ),
     )
