@@ -1,5 +1,6 @@
 {% extends "base.html" %}
-{% block heading %}{{ greeting }}{% endblock %}
+{% block heading %}{{ greeting }}<div style="text-align:center;margin:20px 0 8px"><a class="muted" style="font-size:14px;text-decoration:underline" href="{{ url_for('ai_log_page') }}">AI quality log</a></div>
+{% endblock %}
 {% block content %}
 <div class="muted" style="margin:-4px 4px 12px">{{ today_label }}</div>
 <div class="stats">
@@ -40,4 +41,5 @@
 </a>
 {% endfor %}
 {% endif %}
+<div style="text-align:center;margin:20px 0 8px"><a class="muted" style="font-size:14px;text-decoration:underline" href="{{ url_for('ai_log_page') }}">AI quality log</a></div>
 {% endblock %}

@@ -39,6 +39,7 @@ class Poller:
         self._run_lock = threading.Lock()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self.record = None   # set by the app: writes each model call to the AI log
 
     def _link(self, path: str = "/") -> str:
         return f"{self.public_url}{path}" if self.public_url else ""
@@ -85,7 +86,7 @@ class Poller:
         done = 0
         for row in self.store.untriaged():
             try:
-                result = triage(self.llm, row, self.settings.business_context)
+                result = triage(self.llm, row, self.settings.business_context, record=self.record)
             except Exception as exc:
                 logger.warning("Triage failed for email %s: %s", row["id"], exc)
                 self.store.set_triage_error(row["id"], str(exc))

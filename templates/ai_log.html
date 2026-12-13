@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}AI quality log — Datum Labs AI{% endblock %}
+{% block back %}<a class="btn small" href="{{ url_for('today') }}">‹ Today</a>{% endblock %}
+{% block heading %}AI quality log{% endblock %}
+{% block content %}
+<div class="card">
+  <div style="font-size:15px">{{ summary }}</div>
+  <div class="muted" style="font-size:13px;margin-top:6px">Every summary and draft the local model writes is recorded here with its raw output, timing and automatic warning flags. Copy the report and paste it to Claude to judge how well the model is doing.</div>
+  <form method="get" class="actions" style="align-items:center">
+    <select name="n" class="btn" aria-label="How many calls" onchange="this.form.submit()">
+      {% for n in (5, 10, 25, 50) %}<option value="{{ n }}" {{ 'selected' if n == limit }}>Last {{ n }}</option>{% endfor %}
+    </select>
+    <input type="hidden" name="email" value="{{ '1' if include_email else '0' }}">
+    <a class="btn" href="?n={{ limit }}&email={{ '0' if include_email else '1' }}">Email text: {{ 'included' if include_email else 'left out' }}</a>
+  </form>
+  <div class="actions">
+    <button class="btn primary" type="button" data-copy="report" style="flex:1">📋 Copy for Claude</button>
+  </div>
+  <textarea id="report" hidden>{{ report }}</textarea>
+</div>
+
+{% for r in rows %}
+<details class="card">
+  <summary style="cursor:pointer;list-style:none">
+    <div class="top" style="display:flex;justify-content:space-between;gap:8px;font-size:14px;color:var(--muted)">
+      <span><b style="color:var(--text)">{{ r.kind|capitalize }}</b> · {{ r.at|localtime('%a %-I:%M %p') }}</span>
+      <span>{{ '%.1f'|format(r.seconds or 0) }}s{% if r.tok_per_s %} · {{ r.tok_per_s|round|int }} tok/s{% endif %}</span>
+    </div>
+    <div class="subj" style="font-weight:600;margin:2px 0">{{ r.subject }}</div>
+    {% if r.error %}<span class="pill p-urgent">failed</span>
+    {% else %}{% for f in r.flags %}<span class="pill {{ 'p-low' if f.startswith('info:') else 'p-high' }}">{{ f[5:] if f.startswith('info:') else f }}</span>{% else %}<span class="pill p-reply">looks fine</span>{% endfor %}{% endif %}
+    {% if r.outcome %}<span class="pill p-low">{{ r.outcome }}</span>{% endif %}
+  </summary>
+  <div style="margin-top:10px;font-size:14px">
+    <div class="muted">{{ r.sender }} · {{ r.model }}</div>
+    {% if r.instructions %}<div style="margin-top:6px"><b>Instructions:</b> {{ r.instructions }}</div>{% endif %}
+    {% if r.error %}<div class="late" style="margin-top:6px"><b>Error:</b> {{ r.error }}</div>{% endif %}
+    {% if r.raw_output %}<div style="margin-top:6px"><b>Raw output</b></div><pre class="body" style="background:var(--bg);border-radius:10px;padding:10px;font-size:13px">{{ r.raw_output }}</pre>{% endif %}
+  </div>
+</details>
+{% else %}
+<div class="empty">Nothing yet. Summaries are recorded as new mail arrives; tap ↻ Re-summarize or ✨ Draft on any email to add one now.</div>
+{% endfor %}
+{% endblock %}

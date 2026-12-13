@@ -97,6 +97,9 @@ document.addEventListener("click", async (ev) => {
   catch (_) { const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t);
               t.select(); document.execCommand("copy"); t.remove(); }
   const old = btn.textContent; btn.textContent = "✓ Copied"; setTimeout(() => btn.textContent = old, 1500);
+  if (btn.dataset.copiedUrl) {  // tell the AI log how much of the draft was kept
+    fetch(btn.dataset.copiedUrl, {method: "POST", body: new URLSearchParams({body: text})}).catch(() => {});
+  }
 });
 </script>
 <script>if("serviceWorker" in navigator){navigator.serviceWorker.register("{{ url_for('service_worker') }}")}</script>

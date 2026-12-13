@@ -43,7 +43,29 @@ CREATE TABLE IF NOT EXISTS sync_log (
     message   TEXT
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS ai_log (
+    id           INTEGER PRIMARY KEY,
+    at           TEXT DEFAULT (datetime('now')),
+    kind         TEXT,      -- triage | retriage | draft
+    model        TEXT,
+    email_id     INTEGER,
+    subject      TEXT,
+    sender       TEXT,
+    email_excerpt TEXT,
+    instructions TEXT,
+    raw_output   TEXT,
+    parsed       TEXT,      -- JSON
+    error        TEXT,
+    seconds      REAL,
+    tokens_in    INTEGER,
+    tokens_out   INTEGER,
+    tok_per_s    REAL,
+    flags        TEXT,      -- JSON list
+    outcome      TEXT       -- e.g. "saved, 35% edited"
+);
 """
+
+AI_LOG_KEEP = 500
 
 # Columns added after the first release. Existing databases get them on start.
 MIGRATIONS = {
@@ -254,6 +276,43 @@ class Store:
     def set_kv(self, key: str, value: str) -> None:
         self._exec("INSERT INTO kv(key, value) VALUES(?,?) "
                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+
+    # --- AI call log (for judging the local model) ----------------------------
+    def log_ai(self, kind: str, email: Dict[str, Any], stats: Dict[str, Any], seconds: float,
+               raw: str = "", parsed: Any = None, error: str = "", instructions: str = "",
+               flags: Optional[List[str]] = None, model: str = "") -> int:
+        cur = self._exec(
+            """INSERT INTO ai_log (kind, model, email_id, subject, sender, email_excerpt,
+               instructions, raw_output, parsed, error, seconds, tokens_in, tokens_out,
+               tok_per_s, flags) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (kind, stats.get("model") or model, email.get("id"), email.get("subject"),
+             f"{email.get('sender_name') or ''} <{email.get('sender_email') or ''}>",
+             (email.get("body") or "")[:600], instructions or None, raw or None,
+             json.dumps(parsed) if parsed is not None else None, error or None,
+             round(seconds, 2), stats.get("tokens_in"), stats.get("tokens_out"),
+             stats.get("tok_per_s"), json.dumps(flags or [])))
+        self._exec("DELETE FROM ai_log WHERE id <= (SELECT MAX(id) FROM ai_log) - ?", (AI_LOG_KEEP,))
+        return cur.lastrowid
+
+    def set_ai_outcome(self, email_id: int, kind: str, outcome: str) -> None:
+        """Note what happened to the latest output of `kind` for an email (e.g. how much was edited)."""
+        self._exec("""UPDATE ai_log SET outcome=? WHERE id=(SELECT MAX(id) FROM ai_log
+                      WHERE email_id=? AND kind=?)""", (outcome, email_id, kind))
+
+    def ai_log(self, limit: int = 20, kind: str = "") -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM ai_log" + (" WHERE kind LIKE ?" if kind else "") + " ORDER BY id DESC LIMIT ?"
+        rows = self._rows(sql, ((f"%{kind}%", limit) if kind else (limit,)))
+        for r in rows:
+            for key in ("flags",):
+                try:
+                    r[key] = json.loads(r[key] or "[]")
+                except json.JSONDecodeError:
+                    r[key] = []
+            try:
+                r["parsed"] = json.loads(r["parsed"]) if r["parsed"] else None
+            except json.JSONDecodeError:
+                pass
+        return rows
 
     # --- sync log ---------------------------------------------------------
     def log_sync(self, ok: bool, fetched: int, message: str = "") -> None:

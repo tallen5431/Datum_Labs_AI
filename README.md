@@ -58,6 +58,28 @@ The plan for what comes next is in [docs/plan.html](docs/plan.html).
 If the app is reachable from outside your LAN or tailnet, set `DATUM_AUTH_USER` and
 `DATUM_AUTH_PASSWORD`, and only serve it over HTTPS.
 
+## Checking how well the local model is doing
+
+Open **AI quality log**, linked at the bottom of the Today screen, or go to `/ai-log`. It records
+every summary and draft the model writes:
+- the email it read
+- the model's raw output
+- how long it took, and its speed in tokens per second
+- automatic warning flags: invalid JSON or values, the wrong number of reply ideas, drafts that
+  start with "Here is…" or add a Subject line, and so on
+- how much of each draft you edited before saving or copying it
+
+**Copy for Claude** copies all of that as a plain-text report you can paste into a chat. Turn
+"Email text" off if you'd rather not include the emails themselves.
+
+From a terminal, the same report is available with:
+
+```bash
+.venv/bin/python ai_report.py 10
+```
+
+Add `--no-email` to leave out the email text.
+
 ## How it behaves when things are down
 
 - **Desktop or Ollama asleep:** new mail is still stored and shows "Waiting for the AI model…".

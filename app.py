@@ -9,12 +9,14 @@ replies into your Drafts folder for you to review and send.
 from __future__ import annotations
 
 import datetime as dt
+import difflib
 import hmac
 import os
 
 from flask import (Flask, Response, abort, flash, redirect, render_template, request,
                    url_for)
 
+from ai_report import format_report, summary_line
 from assistant import DEFAULT_REPLY_OPTIONS, draft_reply, triage
 from config import Settings, load_settings, logger
 from mail import MailClient
@@ -31,6 +33,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
     mail = mail or MailClient(settings.mail)
     llm = llm or OllamaClient(settings.ollama_host, settings.ollama_model)
     poller = Poller(settings, store, mail, llm, public_url=os.getenv("PUBLIC_URL", ""))
+
+    def record(**kw):
+        try:
+            store.log_ai(model=settings.ollama_model, **kw)
+        except Exception:  # the log must never break the feature it watches
+            logger.exception("Could not write the AI log")
+    poller.record = record
 
     app = Flask(__name__)
     app.secret_key = os.getenv("SECRET_KEY") or os.urandom(32)
@@ -110,7 +119,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         row = store.get(email_id) or abort(404)
         try:
             text = draft_reply(llm, row, request.form.get("instructions", ""),
-                               settings.business_context, settings.signature)
+                               settings.business_context, settings.signature, record=record)
             store.set_draft(email_id, text)
         except Exception as exc:
             flash(f"Could not write a draft: {exc}", "error")
@@ -123,6 +132,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         if not body:
             flash("The draft is empty.", "error")
             return redirect(url_for("email_view", email_id=email_id))
+        store.set_ai_outcome(email_id, "draft", "saved to Drafts, " + edit_note(row.get("draft"), body))
         store.set_draft(email_id, body)
         try:
             mail.save_draft(row, body)
@@ -130,6 +140,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         except Exception as exc:
             flash(f"Could not save to Drafts: {exc}", "error")
         return redirect(url_for("email_view", email_id=email_id) + "#draft")
+
+    @app.post("/email/<int:email_id>/draft/copied")
+    def draft_copied(email_id: int):
+        row = store.get(email_id) or abort(404)
+        store.set_ai_outcome(email_id, "draft", "copied, " + edit_note(row.get("draft"),
+                                                                        request.form.get("body", "")))
+        return ("", 204)
 
     @app.post("/email/<int:email_id>/status")
     def set_status(email_id: int):
@@ -152,7 +169,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
     def retriage(email_id: int):
         row = store.get(email_id) or abort(404)
         try:
-            store.set_triage(email_id, triage(llm, row, settings.business_context))
+            store.set_triage(email_id, triage(llm, row, settings.business_context,
+                                              record=record, kind="retriage"))
         except Exception as exc:
             flash(f"Could not summarize: {exc}", "error")
         return redirect(url_for("email_view", email_id=email_id))
@@ -166,6 +184,21 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         result = poller.sync_once()
         flash(result["message"], "ok" if result["ok"] else "error")
         return redirect(safe_next(request.form.get("next")) or url_for("inbox"))
+
+    @app.get("/ai-log")
+    def ai_log_page():
+        limit = min(max(request.args.get("n", 10, type=int), 1), 100)
+        rows = store.ai_log(limit)
+        include_email = request.args.get("email", "1") != "0"
+        return render_template("ai_log.html", rows=rows, limit=limit, include_email=include_email,
+                               summary=summary_line(rows),
+                               report=format_report(rows, include_email=include_email))
+
+    @app.get("/ai-log.txt")
+    def ai_log_text():
+        limit = min(max(request.args.get("n", 10, type=int), 1), 100)
+        return app.response_class(format_report(store.ai_log(limit), request.args.get("email", "1") != "0"),
+                                  mimetype="text/plain; charset=utf-8")
 
     @app.get("/healthz")
     def healthz():
@@ -185,6 +218,15 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
     if start_poller if start_poller is not None else settings.poller_enabled:
         poller.start()
     return app
+
+
+def edit_note(ai_text: str | None, final: str) -> str:
+    """'unchanged' / '35% edited': how much of the AI's draft you rewrote."""
+    if not ai_text:
+        return "no AI draft"
+    ratio = difflib.SequenceMatcher(None, ai_text.strip(), (final or "").strip()).ratio()
+    changed = round((1 - ratio) * 100)
+    return "unchanged" if changed == 0 else f"{changed}% edited"
 
 
 def safe_next(target: str | None) -> str:

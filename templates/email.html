@@ -69,7 +69,7 @@ document.addEventListener("submit", (ev) => {
     <textarea name="body" id="draft-body">{{ e.draft }}</textarea>
     <div class="actions">
       <button class="btn primary">Save to Drafts folder</button>
-      <button class="btn" type="button" data-copy="draft-body">📋 Copy reply</button>
+      <button class="btn" type="button" data-copy="draft-body" data-copied-url="{{ url_for('draft_copied', email_id=e.id) }}">📋 Copy reply</button>
     </div>
     <div class="muted" style="font-size:13px;margin-top:6px">Nothing is sent automatically. The draft appears in your mail app’s Drafts, ready to review and send.</div>
   </form>

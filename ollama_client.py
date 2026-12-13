@@ -35,7 +35,8 @@ class OllamaClient:
             return False
 
     def chat(self, messages: List[Dict[str, str]], json_mode: bool = False,
-             temperature: float = 0.2) -> str:
+             temperature: float = 0.2, stats: Dict[str, Any] | None = None) -> str:
+        """Reply text. Pass a dict as `stats` to get Ollama's token counts and timings."""
         payload: Dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -57,7 +58,14 @@ class OllamaClient:
                               timeout=self.timeout, proxies=_NO_PROXY)
         if not r.ok:
             raise OllamaError(f"Ollama returned {r.status_code}: {r.text[:300]}")
-        content = (r.json().get("message") or {}).get("content", "")
+        data = r.json()
+        if stats is not None:
+            stats["model"] = data.get("model") or self.model
+            stats["tokens_out"] = data.get("eval_count")
+            stats["tokens_in"] = data.get("prompt_eval_count")
+            ns = data.get("eval_duration") or 0
+            stats["tok_per_s"] = round(data["eval_count"] / (ns / 1e9), 1) if ns and data.get("eval_count") else None
+        content = (data.get("message") or {}).get("content", "")
         # Some models still wrap output in <think> tags; drop them.
         return re.sub(r"<think>.*?</think>", "", content, flags=re.S).strip()
 

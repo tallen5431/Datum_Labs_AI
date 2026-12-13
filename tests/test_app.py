@@ -46,7 +46,11 @@ class FakeLLM:
         self.calls += 1
         return dict(self.triage)
 
-    def chat(self, messages, **kw):
+    def chat(self, messages, json_mode=False, stats=None, **kw):
+        if stats is not None:
+            stats.update(model="fake:1b", tokens_in=120, tokens_out=40, tok_per_s=50.0)
+        if json_mode:
+            return json.dumps(self.chat_json(messages))
         return self.draft
 
     def reachable(self):
@@ -455,3 +459,58 @@ def test_old_mail_arrives_quietly(ctx):
     reminders = [a[1] for a in sent if a[1].startswith("Still waiting")]
     assert len(reminders) == 1                                        # 10-day one only; 25-day is past the cap
     assert len(store.waiting()) == 2                                  # both still shown as owed
+
+
+# --- AI quality log -------------------------------------------------------
+from ai_report import format_report
+
+
+def test_ai_log_records_triage_and_draft_with_flags(ctx):
+    app, store, mail, llm, sent = ctx
+    llm.triage["priority"] = "CRITICAL"          # invalid -> flagged
+    llm.draft = "Here is a draft:\nThanks Jane."   # chatter -> flagged
+    app.config["POLLER"].sync_once()
+    eid = store.inbox()[0]["id"]
+    c = app.test_client()
+    c.post(f"/email/{eid}/draft", data={"instructions": "say yes"})
+    c.post(f"/email/{eid}/draft/save", data={"body": "Thanks Jane, we can do it by Wednesday."})
+    rows = store.ai_log()
+    assert [r["kind"] for r in rows] == ["draft", "triage"]
+    draft, tri = rows
+    assert any("invalid priority" in f for f in tri["flags"]) and any("3 reply ideas" in f for f in tri["flags"])
+    assert tri["tokens_out"] == 40 and tri["model"] == "fake:1b" and tri["parsed"]["priority"] == "normal"
+    assert any("chatter" in f for f in draft["flags"]) and draft["instructions"] == "say yes"
+    assert draft["outcome"].startswith("saved to Drafts,") and "% edited" in draft["outcome"]
+    report = c.get("/ai-log.txt").get_data(as_text=True)
+    assert "#1 TRIAGE" in report and "invalid priority" in report and "Instructions: say yes" in report
+    assert "Email text: Can you quote" in report
+    assert "Email text:" not in c.get("/ai-log.txt?email=0").get_data(as_text=True)
+    page = c.get("/ai-log").get_data(as_text=True)
+    assert "Copy for Claude" in page and "flagged: 2" in page
+
+
+def test_ai_log_records_failures(ctx):
+    app, store, mail, llm, sent = ctx
+    llm.chat_json = lambda m: (_ for _ in ()).throw(RuntimeError("Could not reach Ollama"))
+    app.config["POLLER"].sync_once()
+    row = store.ai_log()[0]
+    assert row["error"] and "Could not reach Ollama" in row["error"]
+    assert "failed: 1" in format_report(store.ai_log())
+
+
+def test_copied_draft_outcome(ctx):
+    app, store, mail, llm, sent = ctx
+    app.config["POLLER"].sync_once()
+    eid = store.inbox()[0]["id"]
+    c = app.test_client()
+    c.post(f"/email/{eid}/draft", data={})
+    assert c.post(f"/email/{eid}/draft/copied", data={"body": llm.draft}).status_code == 204
+    assert store.ai_log()[0]["outcome"] == "copied, unchanged"
+
+
+def test_ai_log_is_trimmed(tmp_path):
+    import store as store_mod
+    st = Store(str(tmp_path / "t.db"))
+    for i in range(store_mod.AI_LOG_KEEP + 5):
+        st.log_ai("triage", {"id": 1, "subject": "s"}, {}, 0.1)
+    assert len(st.ai_log(1000)) == store_mod.AI_LOG_KEEP
