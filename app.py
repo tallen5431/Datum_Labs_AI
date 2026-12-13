@@ -15,11 +15,11 @@ import os
 from flask import (Flask, Response, abort, flash, redirect, render_template, request,
                    url_for)
 
-from assistant import draft_reply, triage
+from assistant import DEFAULT_REPLY_OPTIONS, draft_reply, triage
 from config import Settings, load_settings, logger
 from mail import MailClient
 from ollama_client import OllamaClient
-from poller import Poller
+from poller import Poller, wait_text
 from store import Store
 
 
@@ -50,15 +50,17 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
     @app.template_filter("waiting")
     def _waiting(iso: str) -> str:
         """'3h', '2d 4h' since the email arrived."""
+        return wait_text(iso)
+
+    @app.template_filter("localtime")
+    def _localtime(iso: str, fmt: str = "%a %b %-d, %-I:%M %p") -> str:
         try:
-            then = dt.datetime.fromisoformat(iso)
+            when = dt.datetime.fromisoformat(iso)
         except (TypeError, ValueError):
-            return ""
-        mins = max(0, int((dt.datetime.now(dt.timezone.utc) - then).total_seconds() // 60))
-        if mins < 60:
-            return f"{mins}m"
-        hours = mins // 60
-        return f"{hours}h" if hours < 24 else f"{hours // 24}d {hours % 24}h"
+            return iso or ""
+        if when.tzinfo is None:  # SQLite's datetime('now') is UTC without a zone
+            when = when.replace(tzinfo=dt.timezone.utc)
+        return when.astimezone().strftime(fmt)
 
     @app.template_test("overdue")
     def _overdue(iso: str) -> bool:
@@ -74,21 +76,34 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
 
     # --- pages ---------------------------------------------------------------
     @app.get("/")
+    def today():
+        now = dt.datetime.now().astimezone()
+        return render_template(
+            "today.html",
+            waiting=store.waiting(),
+            due=store.due_soon(now.date()),
+            new=store.new_since(now - dt.timedelta(hours=24)),
+            greeting="Good morning" if now.hour < 12 else "Good afternoon" if now.hour < 18 else "Good evening",
+            today_label=now.strftime("%A, %B %-d"))
+
+    @app.get("/inbox")
     def inbox():
         view = request.args.get("view", "attention")
-        if view == "done":
-            rows = store.inbox("done")
+        if view in ("done", "snoozed"):
+            rows = store.inbox(view)
         else:
             rows = store.inbox("open")
             if view == "attention":
                 rows = [r for r in rows if r.get("needs_reply")
                         or r.get("priority") in ("urgent", "high") or not r.get("summary")]
-        return render_template("inbox.html", rows=rows, view=view)
+        return render_template("inbox.html", rows=rows, view=view,
+                               snoozed_count=len(store.inbox("snoozed")))
 
     @app.get("/email/<int:email_id>")
     def email_view(email_id: int):
         row = store.get(email_id) or abort(404)
-        return render_template("email.html", e=row)
+        options = row.get("reply_options") or (DEFAULT_REPLY_OPTIONS if row.get("needs_reply") else [])
+        return render_template("email.html", e=row, options=options)
 
     @app.post("/email/<int:email_id>/draft")
     def make_draft(email_id: int):
@@ -123,7 +138,15 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
             store.set_status(email_id, request.form.get("status", "open"))
         except ValueError:
             abort(400)
-        return redirect(request.form.get("next") or url_for("inbox"))
+        return redirect(safe_next(request.form.get("next")) or url_for("inbox"))
+
+    @app.post("/email/<int:email_id>/snooze")
+    def snooze(email_id: int):
+        store.get(email_id) or abort(404)
+        until = snooze_until(request.form.get("until", "tomorrow"))
+        store.snooze(email_id, until)
+        flash(f"Snoozed until {until.strftime('%a %-I:%M %p')}.", "ok")
+        return redirect(url_for("inbox"))
 
     @app.post("/email/<int:email_id>/retriage")
     def retriage(email_id: int):
@@ -142,7 +165,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
     def sync():
         result = poller.sync_once()
         flash(result["message"], "ok" if result["ok"] else "error")
-        return redirect(request.form.get("next") or url_for("inbox"))
+        return redirect(safe_next(request.form.get("next")) or url_for("inbox"))
 
     @app.get("/healthz")
     def healthz():
@@ -162,6 +185,22 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
     if start_poller if start_poller is not None else settings.poller_enabled:
         poller.start()
     return app
+
+
+def safe_next(target: str | None) -> str:
+    """Only follow redirects back into this app."""
+    return target if target and target.startswith("/") and not target.startswith("//") else ""
+
+
+def snooze_until(choice: str, now: dt.datetime | None = None) -> dt.datetime:
+    """Local times: 'later' = +3h, 'tomorrow' = 8am tomorrow, 'monday' = 8am next Monday."""
+    now = (now or dt.datetime.now()).astimezone()
+    eight = now.replace(hour=8, minute=0, second=0, microsecond=0)
+    if choice == "later":
+        return now + dt.timedelta(hours=3)
+    if choice == "monday":
+        return eight + dt.timedelta(days=(7 - now.weekday()) or 7)
+    return eight + dt.timedelta(days=1)
 
 
 def main() -> None:

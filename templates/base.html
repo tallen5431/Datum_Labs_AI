@@ -53,6 +53,16 @@ nav.bottom a,nav.bottom button{flex:1;text-align:center;padding:10px 0 8px;font-
 nav.bottom .ico{display:block;font-size:22px;line-height:1.1}
 nav.bottom .on{color:var(--brand);font-weight:600}
 h2{font-size:17px;margin:0 0 8px}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:14px}
+.stats a{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 6px;text-align:center}
+.stats b{display:block;font-size:28px;line-height:1.1}
+.stats span{font-size:13px;color:var(--muted)}
+.lbl{font-size:14px;font-weight:600;color:var(--muted);margin:16px 4px 8px}
+.late{color:var(--urgent)}.soon{color:var(--high)}
+.chips{display:flex;gap:8px;flex-wrap:wrap}
+.chips button{border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:999px;padding:9px 14px;font:inherit;font-size:14px;cursor:pointer;min-height:40px;text-align:left}
+.chips button:hover{border-color:var(--brand)}
+.dim{opacity:.7}
 </style>
 </head>
 <body>
@@ -60,7 +70,7 @@ h2{font-size:17px;margin:0 0 8px}
   {% block back %}{% endblock %}
   <div style="flex:1;min-width:0">
     <h1>{% block heading %}Datum Labs{% endblock %}</h1>
-    <div class="sub">{% if not mail_configured %}Mail not connected — see README{% elif last_sync %}{{ 'Synced' if last_sync.ok else 'Sync failed' }} {{ last_sync.at }} UTC{% else %}Not synced yet{% endif %}</div>
+    <div class="sub">{% if not mail_configured %}Mail not connected — see README{% elif last_sync %}{{ 'Synced' if last_sync.ok else 'Sync failed' }} {{ last_sync.at|localtime('%a %-I:%M %p') }}{% if not last_sync.ok %} · tap Sync for details{% endif %}{% else %}Not synced yet{% endif %}</div>
   </div>
 </header>
 <main>
@@ -68,6 +78,7 @@ h2{font-size:17px;margin:0 0 8px}
   {% block content %}{% endblock %}
 </main>
 <nav class="bottom">
+  <a href="{{ url_for('today') }}" class="{{ 'on' if request.endpoint == 'today' }}"><span class="ico">☀️</span>Today</a>
   <a href="{{ url_for('inbox') }}" class="{{ 'on' if request.endpoint in ('inbox','email_view') }}"><span class="ico">✉️</span>Inbox</a>
   <a href="{{ url_for('tasks') }}" class="{{ 'on' if request.endpoint == 'tasks' }}"><span class="ico">✅</span>Tasks</a>
   <form method="post" action="{{ url_for('sync') }}" style="flex:1;display:flex" onsubmit="this.querySelector('button').textContent='Syncing…'">

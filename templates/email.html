@@ -1,13 +1,29 @@
 {% extends "base.html" %}
 {% block title %}{{ e.subject }} — Datum Labs AI{% endblock %}
-{% block back %}<a class="btn small" href="{{ url_for('inbox') }}">‹ Back</a>{% endblock %}
+{% block back %}<a class="btn small" href="javascript:history.length>1?history.back():location.assign('{{ url_for('inbox') }}')">‹ Back</a>{% endblock %}
 {% block heading %}{{ e.subject }}{% endblock %}
 {% block content %}
+<script>
+// Tapping a reply idea puts it in the box and drafts it; Enter in the box drafts what you typed.
+document.addEventListener("click", (ev) => {
+  const chip = ev.target.closest("[data-idea]"); if (!chip) return;
+  const f = document.getElementById("draft-form");
+  f.querySelector("#own-instructions").value = chip.dataset.idea;
+  f.requestSubmit();
+});
+document.addEventListener("submit", (ev) => {
+  if (ev.target.id !== "draft-form") return;
+  ev.target.querySelectorAll("button").forEach(x => x.disabled = true);
+  ev.target.querySelector(".primary").textContent = "Writing…";
+});
+</script>
 <div class="card">
-  <div class="muted" style="font-size:14px">{{ e.sender_name }} &lt;{{ e.sender_email }}&gt; · {{ e.received_at[:16].replace('T',' ') }} UTC</div>
+  <div class="muted" style="font-size:14px">{{ e.sender_name }} &lt;{{ e.sender_email }}&gt; · {{ e.received_at|localtime }}{% if e.folder and e.folder != 'INBOX' %} · in {{ e.folder }}{% endif %}</div>
   <div style="margin:8px 0">
     {% if e.priority %}<span class="pill p-{{ e.priority }}">{{ e.priority }}</span>{% endif %}
     {% if e.needs_reply and e.status == 'open' %}<span class="pill {{ 'p-urgent' if e.received_at is overdue else 'p-reply' }}">⏱ waiting {{ e.received_at|waiting }}</span>{% endif %}
+    {% if e.replied_at %}<span class="pill p-reply">you replied {{ e.replied_at|localtime('%a %-I:%M %p') }}</span>{% endif %}
+    {% if e.status == 'snoozed' and e.snoozed_until %}<span class="pill p-reply">snoozed until {{ e.snoozed_until|localtime('%a %-I:%M %p') }}</span>{% endif %}
     {% if e.category %}<span class="pill p-low">{{ e.category }}</span>{% endif %}
     {% if e.due_date %}<span class="pill p-high">due {{ e.due_date }}</span>{% endif %}
   </div>
@@ -17,9 +33,20 @@
   {% if e.action_items %}<h2 style="margin-top:12px">To do</h2><ul class="tasks">{% for t in e.action_items %}<li>{{ t }}</li>{% endfor %}</ul>{% endif %}
   <div class="actions">
     <form method="post" action="{{ url_for('set_status', email_id=e.id) }}">
-      <input type="hidden" name="status" value="{{ 'open' if e.status=='done' else 'done' }}">
-      <button class="btn">{{ '↩︎ Reopen' if e.status=='done' else '✓ Mark done' }}</button>
+      <input type="hidden" name="status" value="{{ 'open' if e.status in ('done','snoozed') else 'done' }}">
+      <input type="hidden" name="next" value="{{ url_for('inbox') }}">
+      <button class="btn">{{ '↩︎ Back to inbox' if e.status in ('done','snoozed') else '✓ Done' }}</button>
     </form>
+    {% if e.status == 'open' %}
+    <form method="post" action="{{ url_for('snooze', email_id=e.id) }}" style="display:flex;gap:6px">
+      <select name="until" aria-label="Snooze until" class="btn" style="padding-right:6px">
+        <option value="later">In 3 hours</option>
+        <option value="tomorrow" selected>Tomorrow 8 AM</option>
+        <option value="monday">Monday 8 AM</option>
+      </select>
+      <button class="btn">💤 Snooze</button>
+    </form>
+    {% endif %}
     <form method="post" action="{{ url_for('retriage', email_id=e.id) }}"><button class="btn">↻ Re-summarize</button></form>
     <button class="btn" type="button" data-copy="summary-text">📋 Copy summary</button>
   </div>
@@ -27,9 +54,15 @@
 
 <div class="card" id="draft">
   <h2>Reply</h2>
-  <form method="post" action="{{ url_for('make_draft', email_id=e.id) }}" onsubmit="this.querySelector('button').textContent='Writing…'">
-    <input type="text" name="instructions" placeholder="Optional: what to say (e.g. “yes, can start Monday, quote to follow”)">
-    <div class="actions"><button class="btn primary">✨ {{ 'Rewrite draft' if e.draft else 'Draft a reply' }}</button></div>
+  <form method="post" action="{{ url_for('make_draft', email_id=e.id) }}" id="draft-form">
+    {% if options %}
+    <div class="muted" style="font-size:14px;margin-bottom:8px">Tap an idea to draft it, or write your own below.</div>
+    <div class="chips" style="margin-bottom:12px">
+      {% for o in options %}<button type="button" data-idea="{{ o }}">{{ o }}</button>{% endfor %}
+    </div>
+    {% endif %}
+    <input type="text" name="instructions" id="own-instructions" placeholder="What to say, e.g. “yes, can start Monday, quote to follow”">
+    <div class="actions"><button class="btn primary" type="submit">✨ {{ 'Rewrite draft' if e.draft else 'Draft a reply' }}</button></div>
   </form>
   {% if e.draft %}
   <form method="post" action="{{ url_for('save_draft', email_id=e.id) }}" style="margin-top:12px">

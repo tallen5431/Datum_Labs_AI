@@ -36,6 +36,7 @@ class MailItem:
     date: str          # ISO 8601, UTC
     body: str
     references: str = ""
+    folder: str = "INBOX"
 
 
 def _decode(value: Optional[str]) -> str:
@@ -90,7 +91,7 @@ def _iso_date(raw: Optional[str]) -> str:
     return d.astimezone(dt.timezone.utc).isoformat()
 
 
-def parse_message(uid: str, raw: bytes) -> MailItem:
+def parse_message(uid: str, raw: bytes, folder: str = "INBOX") -> MailItem:
     msg = email.message_from_bytes(raw)
     name, addr = parseaddr(_decode(msg.get("From")))
     message_id = (msg.get("Message-ID") or "").strip() or f"<uid-{uid}@local>"
@@ -105,7 +106,19 @@ def parse_message(uid: str, raw: bytes) -> MailItem:
         date=_iso_date(msg.get("Date")),
         body=extract_body(msg),
         references=" ".join(filter(None, [(msg.get("References") or "").strip(), message_id])),
+        folder=folder,
     )
+
+
+_MSGID = re.compile(r"<[^<>\s]+>")
+
+
+def parse_sent_headers(raw: bytes) -> dict:
+    """What matching needs from one sent message: the ids it answers, recipients, subject, date."""
+    msg = email.message_from_bytes(raw)
+    ids = set(_MSGID.findall((msg.get("In-Reply-To") or "") + " " + (msg.get("References") or "")))
+    to = {a.lower() for _, a in getaddresses([_decode(msg.get("To")), _decode(msg.get("Cc"))]) if a}
+    return {"ids": ids, "to": to, "subject": _decode(msg.get("Subject")), "date": _iso_date(msg.get("Date"))}
 
 
 class MailClient:
@@ -118,15 +131,28 @@ class MailClient:
         conn.login(self.s.user, self.s.password)
         return conn
 
-    def fetch_recent(self, skip_message_ids: Optional[set] = None) -> List[MailItem]:
-        """Messages from the last lookback_days, newest first, not already known."""
+    def _since(self) -> str:
+        return (dt.date.today() - dt.timedelta(days=self.s.lookback_days)).strftime("%d-%b-%Y")
+
+    @staticmethod
+    def _logout(conn) -> None:
+        try:
+            conn.logout()
+        except Exception:
+            pass
+
+    def fetch_recent(self, skip_message_ids: Optional[set] = None,
+                     folder: Optional[str] = None) -> List[MailItem]:
+        """Messages in `folder` from the last lookback_days, newest first, not already known."""
+        folder = folder or self.s.folder
         skip = skip_message_ids or set()
-        since = (dt.date.today() - dt.timedelta(days=self.s.lookback_days)).strftime("%d-%b-%Y")
         conn = self._connect()
         items: List[MailItem] = []
         try:
-            conn.select(self.s.folder, readonly=True)
-            typ, data = conn.uid("search", None, "SINCE", since)
+            typ, data = conn.select(_quote(folder), readonly=True)
+            if typ != "OK":
+                raise RuntimeError(f"No folder named {folder!r}")
+            typ, data = conn.uid("search", None, "SINCE", self._since())
             if typ != "OK":
                 raise RuntimeError(f"IMAP search failed: {data!r}")
             uids = [u.decode() for u in (data[0] or b"").split()]
@@ -141,30 +167,47 @@ class MailClient:
                     continue
                 typ, msg_data = conn.uid("fetch", uid, "(BODY.PEEK[])")
                 if typ != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
-                    logger.warning("Could not fetch UID %s", uid)
+                    logger.warning("Could not fetch UID %s in %s", uid, folder)
                     continue
-                items.append(parse_message(uid, msg_data[0][1]))
+                items.append(parse_message(uid, msg_data[0][1], folder))
         finally:
-            try:
-                conn.logout()
-            except Exception:
-                pass
+            self._logout(conn)
         return items
+
+    def fetch_sent(self) -> List[dict]:
+        """Headers of what you sent recently, to tell which emails you have answered."""
+        conn = self._connect()
+        try:
+            typ, _ = conn.select(_quote(self.s.sent_folder), readonly=True)
+            if typ != "OK":
+                raise RuntimeError(f"No folder named {self.s.sent_folder!r}")
+            typ, data = conn.uid("search", None, "SINCE", self._since())
+            uids = [u.decode() for u in (data[0] or b"").split()] if typ == "OK" else []
+            if not uids:
+                return []
+            typ, data = conn.uid("fetch", ",".join(uids),
+                                 "(BODY.PEEK[HEADER.FIELDS (IN-REPLY-TO REFERENCES TO CC SUBJECT DATE)])")
+            return [parse_sent_headers(part[1]) for part in (data or [])
+                    if isinstance(part, tuple) and len(part) > 1]
+        finally:
+            self._logout(conn)
 
     def save_draft(self, original: dict, body: str) -> None:
         """Put a reply in the Drafts folder, threaded onto the original."""
         msg = build_reply(original, body, self.s.user)
         conn = self._connect()
         try:
-            typ, data = conn.append(self.s.drafts_folder, r"(\Draft)",
+            typ, data = conn.append(_quote(self.s.drafts_folder), r"(\Draft)",
                                     imaplib.Time2Internaldate(time.time()), msg.as_bytes())
             if typ != "OK":
                 raise RuntimeError(f"Could not save draft: {data!r}")
         finally:
-            try:
-                conn.logout()
-            except Exception:
-                pass
+            self._logout(conn)
+
+
+def _quote(folder: str) -> str:
+    """IMAP needs quotes around folder names with spaces, e.g. "[Gmail]/Sent Mail"."""
+    return f'"{folder}"' if " " in folder and not folder.startswith('"') else folder
 
 
 def build_reply(original: dict, body: str, from_addr: str) -> EmailMessage:

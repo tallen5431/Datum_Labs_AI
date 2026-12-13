@@ -1,12 +1,13 @@
-"""SQLite storage for emails, their AI summaries, drafts and tasks."""
+"""SQLite storage for emails, their AI summaries, drafts and app state."""
 
 from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 import sqlite3
 import threading
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterable, List, Optional
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS emails (
@@ -34,7 +35,6 @@ CREATE TABLE IF NOT EXISTS emails (
     draft         TEXT,
     created_at    TEXT DEFAULT (datetime('now'))
 );
-CREATE INDEX IF NOT EXISTS idx_emails_received ON emails(received_at DESC);
 CREATE TABLE IF NOT EXISTS sync_log (
     id        INTEGER PRIMARY KEY,
     at        TEXT DEFAULT (datetime('now')),
@@ -42,9 +42,33 @@ CREATE TABLE IF NOT EXISTS sync_log (
     fetched   INTEGER,
     message   TEXT
 );
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 """
 
+# Columns added after the first release. Existing databases get them on start.
+MIGRATIONS = {
+    "folder": "TEXT DEFAULT 'INBOX'",
+    "reply_options": "TEXT",          # JSON list of short reply ideas
+    "snoozed_until": "TEXT",          # ISO 8601 UTC
+    "replied_at": "TEXT",             # ISO 8601 UTC, from the Sent folder
+}
+
 PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
+_JSON_LISTS = ("action_items", "reply_options")
+
+
+def utcnow() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def norm_subject(subject: str) -> str:
+    """'RE: Fwd: Need a quote ' -> 'need a quote'."""
+    s = (subject or "").strip().lower()
+    while True:
+        new = re.sub(r"^(re|fw|fwd|aw)\s*(\[\d+\])?\s*:\s*", "", s)
+        if new == s:
+            return s
+        s = new
 
 
 class Store:
@@ -55,6 +79,11 @@ class Store:
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(SCHEMA)
+            have = {r[1] for r in self._conn.execute("PRAGMA table_info(emails)")}
+            for col, decl in MIGRATIONS.items():
+                if col not in have:
+                    self._conn.execute(f"ALTER TABLE emails ADD COLUMN {col} {decl}")
+            self._conn.execute("CREATE INDEX IF NOT EXISTS idx_emails_received ON emails(received_at DESC)")
             self._conn.commit()
 
     def _exec(self, sql: str, args: tuple = ()) -> sqlite3.Cursor:
@@ -70,11 +99,12 @@ class Store:
     @staticmethod
     def _row(r: sqlite3.Row) -> Dict[str, Any]:
         d = dict(r)
-        if "action_items" in d:
-            try:
-                d["action_items"] = json.loads(d["action_items"] or "[]")
-            except json.JSONDecodeError:
-                d["action_items"] = []
+        for key in _JSON_LISTS:
+            if key in d:
+                try:
+                    d[key] = json.loads(d[key] or "[]")
+                except json.JSONDecodeError:
+                    d[key] = []
         return d
 
     # --- emails -----------------------------------------------------------
@@ -86,20 +116,21 @@ class Store:
         cur = self._exec(
             """INSERT OR IGNORE INTO emails
                (message_id, uid, subject, sender_name, sender_email, recipients, cc,
-                received_at, body, refs)
-               VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                received_at, body, refs, folder)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
             (item.message_id, item.uid, item.subject, item.sender_name, item.sender_email,
-             item.to, item.cc, item.date, item.body, item.references))
+             item.to, item.cc, item.date, item.body, item.references,
+             getattr(item, "folder", "INBOX") or "INBOX"))
         return cur.lastrowid if cur.rowcount else None
 
     def set_triage(self, email_id: int, triage: Dict[str, Any]) -> None:
         self._exec(
             """UPDATE emails SET summary=?, priority=?, category=?, needs_reply=?,
-               action_items=?, due_date=?, triage_error=NULL WHERE id=?""",
+               action_items=?, due_date=?, reply_options=?, triage_error=NULL WHERE id=?""",
             (triage.get("summary", ""), triage.get("priority", "normal"),
              triage.get("category", ""), 1 if triage.get("needs_reply") else 0,
              json.dumps(triage.get("action_items") or []), triage.get("due_date") or None,
-             email_id))
+             json.dumps(triage.get("reply_options") or []), email_id))
 
     def set_triage_error(self, email_id: int, error: str) -> None:
         self._exec("UPDATE emails SET triage_error=? WHERE id=?", (error[:500], email_id))
@@ -108,22 +139,55 @@ class Store:
         self._exec("UPDATE emails SET draft=? WHERE id=?", (draft, email_id))
 
     def set_status(self, email_id: int, status: str) -> None:
-        if status not in ("open", "done", "snoozed"):
+        if status not in ("open", "done"):
             raise ValueError(status)
-        self._exec("UPDATE emails SET status=? WHERE id=?", (status, email_id))
+        self._exec("UPDATE emails SET status=?, snoozed_until=NULL WHERE id=?", (status, email_id))
+
+    def snooze(self, email_id: int, until: dt.datetime) -> None:
+        self._exec("UPDATE emails SET status='snoozed', snoozed_until=? WHERE id=?",
+                   (until.astimezone(dt.timezone.utc).isoformat(), email_id))
+
+    def wake_snoozed(self, now: Optional[dt.datetime] = None) -> List[Dict[str, Any]]:
+        """Return snoozed emails whose time has come to the inbox; returns them."""
+        now_iso = (now or utcnow()).isoformat()
+        rows = self._rows("SELECT * FROM emails WHERE status='snoozed' AND snoozed_until <= ?",
+                          (now_iso,))
+        for r in rows:
+            # A fresh reminder may fire again for a reply that is still owed.
+            self._exec("UPDATE emails SET status='open', snoozed_until=NULL, reminded=0 WHERE id=?",
+                       (r["id"],))
+        return rows
 
     def mark_notified(self, email_id: int) -> None:
         self._exec("UPDATE emails SET notified=1 WHERE id=?", (email_id,))
 
-    def overdue_replies(self, hours: int) -> List[Dict[str, Any]]:
-        """Open emails that need a reply and have waited longer than `hours`, not yet reminded."""
-        cutoff = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)).isoformat()
-        return self._rows(
-            """SELECT * FROM emails WHERE status='open' AND needs_reply=1 AND reminded=0
-               AND received_at < ? ORDER BY received_at""", (cutoff,))
+    def mark_replied_from_sent(self, sent: Iterable[Dict[str, Any]]) -> int:
+        """Close emails you have answered, judged from your Sent folder.
 
-    def mark_reminded(self, email_id: int) -> None:
-        self._exec("UPDATE emails SET reminded=1 WHERE id=?", (email_id,))
+        A sent message answers an email if it names it in In-Reply-To/References,
+        or (for clients that drop those headers) it went to the sender with the
+        same subject after the email arrived. Each email is closed once: if you
+        reopen it afterwards, it stays open.
+        """
+        sent = list(sent)
+        if not sent:
+            return 0
+        rows = self._rows("SELECT id, message_id, subject, sender_email, received_at "
+                          "FROM emails WHERE replied_at IS NULL")
+        closed = 0
+        for r in rows:
+            subj = norm_subject(r["subject"])
+            for s in sent:
+                if s["date"] <= (r["received_at"] or ""):
+                    continue
+                if r["message_id"] in s["ids"] or (
+                        subj and subj == norm_subject(s["subject"]) and r["sender_email"] in s["to"]):
+                    self._exec("""UPDATE emails SET replied_at=?, snoozed_until=NULL,
+                                  status=CASE WHEN status IN ('open','snoozed') THEN 'done' ELSE status END
+                                  WHERE id=?""", (s["date"], r["id"]))
+                    closed += 1
+                    break
+        return closed
 
     def get(self, email_id: int) -> Optional[Dict[str, Any]]:
         rows = self._rows("SELECT * FROM emails WHERE id=?", (email_id,))
@@ -135,14 +199,40 @@ class Store:
             (limit,))
 
     def inbox(self, status: str = "open", limit: int = 200) -> List[Dict[str, Any]]:
-        rows = self._rows(
-            "SELECT * FROM emails WHERE status=? ORDER BY received_at DESC LIMIT ?",
-            (status, limit))
-        # Most important first; among replies owed, whoever has waited longest first.
-        rows.sort(key=lambda r: (PRIORITY_ORDER.get(r.get("priority") or "normal", 2),
-                                 -(r.get("needs_reply") or 0),
-                                 r["received_at"] if r.get("needs_reply") else ""))
+        order = "snoozed_until" if status == "snoozed" else "received_at DESC"
+        rows = self._rows(f"SELECT * FROM emails WHERE status=? ORDER BY {order} LIMIT ?",
+                          (status, limit))
+        if status == "open":
+            # Most important first; among replies owed, whoever has waited longest first.
+            rows.sort(key=lambda r: (PRIORITY_ORDER.get(r.get("priority") or "normal", 2),
+                                     -(r.get("needs_reply") or 0),
+                                     r["received_at"] if r.get("needs_reply") else ""))
         return rows
+
+    def waiting(self) -> List[Dict[str, Any]]:
+        """Replies you owe, longest wait first."""
+        return self._rows("SELECT * FROM emails WHERE status='open' AND needs_reply=1 "
+                          "ORDER BY received_at")
+
+    def due_soon(self, today: dt.date, days: int = 7) -> List[Dict[str, Any]]:
+        """Open emails with a due date that is past or within `days`."""
+        limit = (today + dt.timedelta(days=days)).isoformat()
+        return self._rows("SELECT * FROM emails WHERE status='open' AND due_date IS NOT NULL "
+                          "AND due_date <= ? ORDER BY due_date", (limit,))
+
+    def new_since(self, since: dt.datetime) -> List[Dict[str, Any]]:
+        return self._rows("SELECT * FROM emails WHERE received_at >= ? ORDER BY received_at DESC",
+                          (since.astimezone(dt.timezone.utc).isoformat(),))
+
+    def overdue_replies(self, hours: int) -> List[Dict[str, Any]]:
+        """Open emails that need a reply and have waited longer than `hours`, not yet reminded."""
+        cutoff = (utcnow() - dt.timedelta(hours=hours)).isoformat()
+        return self._rows(
+            """SELECT * FROM emails WHERE status='open' AND needs_reply=1 AND reminded=0
+               AND received_at < ? ORDER BY received_at""", (cutoff,))
+
+    def mark_reminded(self, email_id: int) -> None:
+        self._exec("UPDATE emails SET reminded=1 WHERE id=?", (email_id,))
 
     def open_action_items(self) -> List[Dict[str, Any]]:
         out = []
@@ -151,6 +241,16 @@ class Store:
                 out.append({"task": task, "email_id": r["id"], "subject": r["subject"],
                             "sender": r["sender_name"], "due_date": r["due_date"]})
         return out
+
+    # --- small key/value state (e.g. last digest date) -------------------
+    def get_kv(self, key: str) -> Optional[str]:
+        with self._lock:
+            row = self._conn.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def set_kv(self, key: str, value: str) -> None:
+        self._exec("INSERT INTO kv(key, value) VALUES(?,?) "
+                   "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
 
     # --- sync log ---------------------------------------------------------
     def log_sync(self, ok: bool, fetched: int, message: str = "") -> None:

@@ -60,6 +60,10 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+def _list(name: str, default: str) -> tuple:
+    return tuple(p.strip() for p in (os.getenv(name) or default).split(",") if p.strip())
+
+
 def _bool(name: str, default: bool) -> bool:
     raw = os.getenv(name, "").strip().lower()
     if not raw:
@@ -74,6 +78,8 @@ class MailSettings:
     user: str = ""
     password: str = ""
     folder: str = "INBOX"
+    folders: tuple = ("INBOX",)          # every folder to watch; INBOX first
+    sent_folder: str = "Sent"
     drafts_folder: str = "Drafts"
     lookback_days: int = 7
     max_per_sync: int = 50
@@ -95,6 +101,8 @@ class Settings:
     ntfy_token: str = ""
     notify_min_priority: str = "high"   # urgent | high | normal
     reply_remind_hours: int = 24        # nudge when someone has waited this long
+    digest_time: str = "07:30"          # local time of the morning summary; "" = off
+    digest_days: str = "mon-fri"        # mon-fri | daily
     business_context: str = ""
     signature: str = ""
     auth_user: str = ""
@@ -117,6 +125,8 @@ def load_settings() -> Settings:
         ntfy_url=os.getenv("NTFY_URL", "").strip(),
         ntfy_token=os.getenv("NTFY_TOKEN", "").strip(),
         notify_min_priority=os.getenv("NOTIFY_MIN_PRIORITY", "high").strip().lower(),
+        digest_time=os.getenv("DIGEST_TIME", "07:30").strip(),
+        digest_days=os.getenv("DIGEST_DAYS", "mon-fri").strip().lower(),
         reply_remind_hours=max(1, _int("REPLY_REMIND_HOURS", 24)),
         business_context=os.getenv("BUSINESS_CONTEXT", "").strip(),
         signature=os.getenv("EMAIL_SIGNATURE", "").replace("\\n", "\n"),
@@ -129,6 +139,8 @@ def load_settings() -> Settings:
             user=os.getenv("MAIL_USER", "").strip(),
             password=clean_secret(os.getenv("MAIL_PASSWORD", "")),
             folder=os.getenv("MAIL_FOLDER", "INBOX"),
+            folders=_list("MAIL_FOLDERS", "INBOX,Notification,Newsletter"),
+            sent_folder=os.getenv("MAIL_SENT_FOLDER", "Sent").strip(),
             drafts_folder=os.getenv("MAIL_DRAFTS_FOLDER", "Drafts"),
             lookback_days=max(1, _int("MAIL_LOOKBACK_DAYS", 7)),
             max_per_sync=max(1, _int("MAIL_MAX_PER_SYNC", 50)),

@@ -2,11 +2,12 @@
 
 Runs in a background thread on a timer, and on demand from the Sync button.
 Each step fails soft: if Ollama is asleep, mail is still stored and gets
-triaged on a later pass; if mail is unreachable, the error shows in the UI.
+triaged on a later pass; if one folder is missing, the others still sync.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import threading
 from typing import Optional
 
@@ -15,7 +16,10 @@ from assistant import triage
 from config import Settings, logger
 from mail import MailClient
 from ollama_client import OllamaClient
-from store import Store
+from store import Store, utcnow
+
+DAYS = {"mon-fri": range(0, 5), "weekdays": range(0, 5), "daily": range(0, 7),
+        "every day": range(0, 7)}
 
 
 class Poller:
@@ -30,24 +34,42 @@ class Poller:
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
 
-    def sync_once(self) -> dict:
+    def _link(self, path: str = "/") -> str:
+        return f"{self.public_url}{path}" if self.public_url else ""
+
+    # --- one full pass -------------------------------------------------------
+    def sync_once(self, now: Optional[dt.datetime] = None) -> dict:
         if not self._run_lock.acquire(blocking=False):
             return {"ok": True, "fetched": 0, "triaged": 0, "message": "Sync already running"}
         try:
-            fetched = 0
+            fetched, problems = 0, []
             if self.settings.mail.configured:
+                known = self.store.known_message_ids()
+                folders = self.settings.mail.folders or (self.settings.mail.folder,)
+                for i, folder in enumerate(folders):
+                    try:
+                        for item in self.mail.fetch_recent(known, folder):
+                            if self.store.add_email(item):
+                                known.add(item.message_id)
+                                fetched += 1
+                    except Exception as exc:  # network, login, missing folder
+                        logger.error("Mail sync failed for %s: %s", folder, exc)
+                        if i == 0:  # the inbox itself failed: nothing else will work
+                            self.store.log_sync(False, 0, f"Mail: {exc}")
+                            return {"ok": False, "fetched": 0, "triaged": 0, "message": str(exc)}
+                        problems.append(f"{folder}: {exc}")
                 try:
-                    items = self.mail.fetch_recent(self.store.known_message_ids())
-                    for item in items:
-                        if self.store.add_email(item):
-                            fetched += 1
-                except Exception as exc:  # network, auth, IMAP errors
-                    logger.error("Mail sync failed: %s", exc)
-                    self.store.log_sync(False, 0, f"Mail: {exc}")
-                    return {"ok": False, "fetched": 0, "triaged": 0, "message": str(exc)}
+                    self.store.mark_replied_from_sent(self.mail.fetch_sent())
+                except Exception as exc:
+                    logger.warning("Could not read the Sent folder: %s", exc)
+                    problems.append(f"Sent: {exc}")
+            self.store.wake_snoozed(now)
             triaged = self.triage_pending()
             self.remind_overdue()
+            self.maybe_send_digest(now)
             msg = f"{fetched} new, {triaged} summarized"
+            if problems:
+                msg += " (" + "; ".join(problems) + ")"
             self.store.log_sync(True, fetched, msg)
             return {"ok": True, "fetched": fetched, "triaged": triaged, "message": msg}
         finally:
@@ -64,13 +86,12 @@ class Poller:
                 break  # model likely unreachable; try again next pass
             self.store.set_triage(row["id"], result)
             done += 1
-            if (not row.get("notified")
+            if (not row.get("notified") and row.get("status") == "open"
                     and notify.should_notify(result["priority"], self.settings.notify_min_priority)):
-                link = f"{self.public_url}/email/{row['id']}" if self.public_url else ""
                 notify.send(self.settings.ntfy_url,
                             f"[{result['priority'].upper()}] {row['sender_name']}: {row['subject']}",
                             result["summary"] or row["subject"], result["priority"],
-                            click_url=link, token=self.settings.ntfy_token)
+                            click_url=self._link(f"/email/{row['id']}"), token=self.settings.ntfy_token)
                 self.store.mark_notified(row["id"])
         return done
 
@@ -78,14 +99,40 @@ class Poller:
         """Push a nudge for each reply owed longer than REPLY_REMIND_HOURS (once each)."""
         rows = self.store.overdue_replies(self.settings.reply_remind_hours)
         for row in rows:
-            link = f"{self.public_url}/email/{row['id']}" if self.public_url else ""
             notify.send(self.settings.ntfy_url,
                         f"Still waiting on you: {row['sender_name']}",
                         f"{row['subject']}\n{row.get('summary') or ''}".strip(),
-                        "high", click_url=link, token=self.settings.ntfy_token)
+                        "high", click_url=self._link(f"/email/{row['id']}"),
+                        token=self.settings.ntfy_token)
             self.store.mark_reminded(row["id"])
         return len(rows)
 
+    # --- morning digest ------------------------------------------------------
+    def maybe_send_digest(self, now: Optional[dt.datetime] = None) -> bool:
+        """Send the daily summary once, at or after DIGEST_TIME on digest days."""
+        t = self.settings.digest_time
+        if not t or not self.settings.ntfy_url:
+            return False
+        local = (now or utcnow()).astimezone()
+        try:
+            hh, mm = (int(x) for x in t.split(":", 1))
+        except ValueError:
+            logger.warning("DIGEST_TIME %r is not HH:MM", t)
+            return False
+        if local.weekday() not in DAYS.get(self.settings.digest_days, range(0, 5)):
+            return False
+        if (local.hour, local.minute) < (hh, mm):
+            return False
+        today = local.date().isoformat()
+        if self.store.get_kv("digest_sent") == today:
+            return False
+        title, body = build_digest(self.store, local)
+        notify.send(self.settings.ntfy_url, title, body, "normal",
+                    click_url=self._link("/"), token=self.settings.ntfy_token)
+        self.store.set_kv("digest_sent", today)
+        return True
+
+    # --- background loop -----------------------------------------------------
     def start(self) -> None:
         if self._thread and self._thread.is_alive():
             return
@@ -103,3 +150,32 @@ class Poller:
 
     def stop(self) -> None:
         self._stop.set()
+
+
+def wait_text(received_at: str, now: Optional[dt.datetime] = None) -> str:
+    try:
+        then = dt.datetime.fromisoformat(received_at)
+    except (TypeError, ValueError):
+        return ""
+    mins = max(0, int(((now or utcnow()) - then).total_seconds() // 60))
+    if mins < 60:
+        return f"{mins}m"
+    hours = mins // 60
+    return f"{hours}h" if hours < 24 else f"{hours // 24}d {hours % 24}h"
+
+
+def build_digest(store: Store, local_now: dt.datetime) -> tuple:
+    waiting = store.waiting()
+    due = store.due_soon(local_now.date())
+    new = store.new_since(local_now - dt.timedelta(hours=24))
+    title = (f"Good morning: {len(waiting)} waiting on you" if waiting
+             else "Good morning: nobody is waiting on you")
+    lines = []
+    for r in waiting[:3]:
+        lines.append(f"• {r['sender_name']} ({wait_text(r['received_at'])}): {r['subject']}")
+    if len(waiting) > 3:
+        lines.append(f"  …and {len(waiting) - 3} more")
+    if due:
+        lines.append(f"Due soon: " + "; ".join(f"{r['subject']} ({r['due_date']})" for r in due[:3]))
+    lines.append(f"{len(new)} new in the last 24 hours.")
+    return title, "\n".join(lines)

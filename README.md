@@ -1,29 +1,38 @@
 # Datum Labs AI
 
-A private, phone-friendly assistant for running Datum Labs. It starts with email:
+A private, phone-friendly assistant for running Datum Labs. It starts with email.
 
-- **Reads your inbox** over IMAP. It's read-only: nothing is marked as read and nothing is deleted.
-- **Summarizes and prioritizes** each email with your **local** AI model (the same Ollama server
-  [Ollama_Assistant](https://github.com/tallen5431/Ollama_Assistant) uses), so your mail never
-  goes to a cloud AI. Each email gets:
-  - a priority (urgent / high / normal / low)
-  - a category
-  - whether it needs a reply
-  - to-do items and a due date
-- **Shows how long people have been waiting.** Every email that needs a reply shows a
-  `⏱ waiting 2d 6h` badge, which turns red once it has waited longer than `REPLY_REMIND_HOURS`.
-  Replies you owe sort to the top, longest-waiting first.
-- **Push notifications to your phone** through the free [ntfy](https://ntfy.sh) app. You get one
-  when an urgent or high-priority email arrives, and one "Still waiting on you" reminder when a
-  reply is overdue. Tapping the notification opens that email.
-- **Drafts replies.** You can add a hint ("yes, can start Monday, quote to follow"). You edit the
-  draft, then tap **Save to Drafts folder**. It shows up in Outlook or your phone's mail app,
-  threaded on the original, ready to send. **It never sends anything by itself.**
-- **One-tap copy** for the summary, the reply, and the whole original email (with From, Date and
-  Subject), for pasting into a text, a quote, or a ticket.
-- **Tasks tab** that collects every to-do the AI pulled out of your open emails.
-- **Works on every device.** It's a web app made for phones. Open it in Safari or Chrome and use
-  "Add to Home Screen" to get an app icon. Works in light and dark mode.
+**Today** is the home screen. It shows:
+- who is waiting on you, longest wait first
+- what is due this week
+- what else came in today
+
+**Inbox** has four views: Needs you, All open, Snoozed and Done.
+
+**What it does:**
+- **Reads your mail without changing it.** It watches INBOX plus Zoho's `Notification` and
+  `Newsletter` folders (set by `MAIL_FOLDERS`). Nothing is marked as read, moved or deleted.
+- **Summarizes and prioritizes with your local AI.** Summaries come from your own Ollama, so
+  your mail never goes to a cloud AI. Each email gets a priority, a category, to-dos, a due date,
+  and three quick reply ideas when it needs an answer.
+- **Knows when you have replied.** It reads your Sent folder, so a reply sent from Outlook, your
+  phone or Zoho's web mail closes the email and stops its waiting timer. If you reopen the email
+  afterwards, it stays open.
+- **Keeps people from waiting.** Each email you owe a reply shows a `waiting 2d 6h` badge, which
+  turns red after `REPLY_REMIND_HOURS` (24 by default). You also get one reminder notification.
+- **Sends push notifications through [ntfy](https://ntfy.sh):**
+  - urgent and high-priority mail as it arrives
+  - overdue-reply reminders
+  - a morning digest at `DIGEST_TIME` (7:30 on weekdays by default)
+- **Quick replies.** Tap one of the reply ideas, or type your own, to get a draft. You can edit
+  it, copy it, or save it to your Zoho Drafts folder. **It never sends anything by itself.**
+- **Snooze.** Snooze an email for 3 hours, until tomorrow 8 AM, or until Monday 8 AM. It comes
+  back to the inbox on its own.
+- **One-tap copy** for the summary, the reply, and the whole original email.
+- **Works on any device.** Add it to your phone's home screen to use it like an app. It works in
+  light and dark mode.
+
+The plan for what comes next is in [docs/plan.html](docs/plan.html).
 
 ## Setup
 
@@ -65,6 +74,9 @@ All settings are in `.env.example`. The main ones:
 | `MAIL_LOOKBACK_DAYS` | 7 | How far back the first sync reads |
 | `NOTIFY_MIN_PRIORITY` | high | Push for `urgent`, `high` or `normal` and above |
 | `REPLY_REMIND_HOURS` | 24 | When a reply counts as overdue (red badge and one reminder) |
+| `MAIL_FOLDERS` | INBOX,Notification,Newsletter | Folders to watch; INBOX must come first |
+| `MAIL_SENT_FOLDER` | Sent | Where your replies are found |
+| `DIGEST_TIME` / `DIGEST_DAYS` | 07:30 / mon-fri | Morning summary push; empty time turns it off |
 | `BUSINESS_CONTEXT` | | A few sentences about Datum Labs, so drafts sound right |
 | `EMAIL_SIGNATURE` | | Added to every draft (`\n` for new lines) |
 

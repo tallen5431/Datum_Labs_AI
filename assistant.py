@@ -20,6 +20,9 @@ Read the email and reply with ONLY a JSON object with these keys:
   "needs_reply":  true if a person expects an answer from us, else false.
   "action_items": list of short imperative tasks for us (empty list if none).
   "due_date":     a YYYY-MM-DD date if the email names a deadline, else null.
+  "reply_options": if needs_reply, exactly 3 different directions a reply could take, each
+                  under 7 words, written as an instruction (e.g. "Yes, send quote by Wednesday",
+                  "Ask which model they need", "Politely decline this one"). Else an empty list.
 Do not invent facts that are not in the email."""
 
 DRAFT_PROMPT = """You write email replies on behalf of the owner of Datum Labs.
@@ -65,9 +68,13 @@ def normalize_triage(data: Dict[str, Any]) -> Dict[str, Any]:
         needs = needs.strip().lower() in ("true", "yes", "1")
     due = data.get("due_date")
     due = str(due).strip() if due and str(due).strip().lower() not in ("null", "none") else None
+    options = data.get("reply_options") or []
+    if isinstance(options, str):
+        options = [options]
+    options = [str(o).strip().rstrip(".")[:60] for o in options if str(o).strip()][:3] if needs else []
     return {"summary": str(data.get("summary") or "").strip(), "priority": priority,
             "category": category, "needs_reply": bool(needs), "action_items": items,
-            "due_date": due}
+            "due_date": due, "reply_options": options}
 
 
 def draft_reply(client: OllamaClient, email_row: Dict[str, Any], instructions: str = "",
@@ -83,3 +90,9 @@ def draft_reply(client: OllamaClient, email_row: Dict[str, Any], instructions: s
     if signature:
         body = body.rstrip() + "\n\n" + signature.strip()
     return body
+
+
+# Used when the model gave no ideas (or for emails summarized before this existed).
+DEFAULT_REPLY_OPTIONS = ["Yes, confirm and give next steps",
+                         "Ask for the details we need",
+                         "Politely decline"]

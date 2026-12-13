@@ -47,13 +47,21 @@ class FakeLLM:
 
 
 class FakeMail:
-    def __init__(self, raws):
-        self.raws = raws
+    def __init__(self, raws, folders=None, sent=None):
+        self.raws = raws                  # INBOX
+        self.folders = folders or {}      # other folder name -> raws, or an Exception
+        self.sent = sent or []
         self.drafts = []
 
-    def fetch_recent(self, skip=None):
-        items = [parse_message(str(i), r) for i, r in enumerate(self.raws)]
+    def fetch_recent(self, skip=None, folder="INBOX"):
+        raws = self.raws if folder == "INBOX" else self.folders.get(folder, [])
+        if isinstance(raws, Exception):
+            raise raws
+        items = [parse_message(f"{folder}-{i}", r, folder) for i, r in enumerate(raws)]
         return [i for i in items if i.message_id not in (skip or set())]
+
+    def fetch_sent(self):
+        return list(self.sent)
 
     def save_draft(self, original, body):
         self.drafts.append((original["subject"], body))
@@ -97,7 +105,8 @@ def test_normalize_triage_cleans_bad_values():
     t = normalize_triage({"priority": "CRITICAL", "category": "weird", "needs_reply": "yes",
                           "action_items": "Call back", "due_date": "null"})
     assert t == {"summary": "", "priority": "normal", "category": "other",
-                 "needs_reply": True, "action_items": ["Call back"], "due_date": None}
+                 "needs_reply": True, "action_items": ["Call back"], "due_date": None,
+                 "reply_options": []}
 
 
 def test_parse_json_reply_tolerates_fences():
@@ -149,7 +158,7 @@ def test_pages_draft_and_done(ctx):
     c.post(f"/email/{eid}/draft/save", data={"body": "Edited reply"})
     assert mail.drafts == [("Need a quote", "Edited reply")]
     c.post(f"/email/{eid}/status", data={"status": "done"})
-    assert "Need a quote" not in c.get("/?view=all").get_data(as_text=True)
+    assert "Need a quote" not in c.get("/inbox?view=all").get_data(as_text=True)
     assert "Send quote" not in c.get("/tasks").get_data(as_text=True)
     assert c.get("/healthz").get_json()["ok"] is True
     assert json.loads(c.get("/manifest.webmanifest").get_data())["display"] == "standalone"
@@ -170,7 +179,7 @@ def test_html_is_escaped(ctx):
     app, store, mail, llm, sent = ctx
     mail.raws = [raw_email(subject="<script>alert(1)</script>", mid="<x@y>")]
     app.config["POLLER"].sync_once()
-    page = app.test_client().get("/?view=all").get_data(as_text=True)
+    page = app.test_client().get("/inbox?view=all").get_data(as_text=True)
     assert "<script>alert(1)</script>" not in page
 
 
@@ -213,3 +222,216 @@ def test_load_env_file_respects_existing(tmp_path, monkeypatch):
     assert load_env_file(str(f))
     import os
     assert (os.environ["PORT"], os.environ["MAIL_USER"], os.environ["MAIL_PASSWORD"]) == ("9", "a@b.com", "x y")
+
+
+# --- phase 1 --------------------------------------------------------------
+import datetime as dt
+import sqlite3
+
+from app import safe_next, snooze_until
+from assistant import DEFAULT_REPLY_OPTIONS
+from mail import parse_sent_headers
+from poller import build_digest
+from store import norm_subject
+
+
+def sent_raw(subject="Re: Need a quote", to="jane@client.com", in_reply_to="<abc@client.com>",
+             date="Sat, 12 Dec 2026 10:00:00 -0500"):
+    m = EmailMessage()
+    m["From"] = "owner@datum.test"
+    m["To"] = to
+    m["Subject"] = subject
+    m["Date"] = date
+    if in_reply_to:
+        m["In-Reply-To"] = in_reply_to
+        m["References"] = in_reply_to
+    m.set_content("ok")
+    return m.as_bytes()
+
+
+def test_old_database_is_upgraded(tmp_path):
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE emails (id INTEGER PRIMARY KEY, message_id TEXT UNIQUE NOT NULL, "
+                "subject TEXT, received_at TEXT, status TEXT DEFAULT 'open', action_items TEXT)")
+    con.execute("INSERT INTO emails (message_id, subject) VALUES ('<o@x>', 'old')")
+    con.commit(); con.close()
+    store = Store(str(db))
+    row = store._rows("SELECT * FROM emails")[0]
+    assert row["folder"] == "INBOX" and row["reply_options"] == [] and row["replied_at"] is None
+
+
+def test_reply_in_sent_folder_closes_email_once(ctx):
+    app, store, mail, llm, sent = ctx
+    poller = app.config["POLLER"]
+    poller.sync_once()
+    eid = store.inbox()[0]["id"]
+    mail.sent = [parse_sent_headers(sent_raw())]
+    poller.sync_once()
+    row = store.get(eid)
+    assert row["status"] == "done" and row["replied_at"].startswith("2026-12-12T15:00")
+    assert store.waiting() == []
+    # Reopened by hand: stays open even though the sent reply is still there.
+    store.set_status(eid, "open")
+    poller.sync_once()
+    assert store.get(eid)["status"] == "open"
+
+
+def test_reply_matched_by_subject_when_headers_missing(ctx):
+    app, store, mail, llm, sent = ctx
+    mail.sent = [parse_sent_headers(sent_raw(subject="RE: need a quote", in_reply_to=None))]
+    app.config["POLLER"].sync_once()
+    assert store.inbox("done")[0]["subject"] == "Need a quote"
+
+
+def test_sent_before_email_arrived_does_not_count(ctx):
+    app, store, mail, llm, sent = ctx
+    mail.sent = [parse_sent_headers(sent_raw(in_reply_to=None, date="Thu, 10 Dec 2026 10:00:00 -0500"))]
+    app.config["POLLER"].sync_once()
+    assert store.inbox("done") == []
+
+
+def test_other_folders_synced_and_missing_folder_not_fatal(ctx):
+    app, store, mail, llm, sent = ctx
+    app.config["SETTINGS"].mail.folders = ("INBOX", "Newsletter", "Gone")
+    mail.folders = {"Newsletter": [raw_email("Weekly news", mid="<n@x>")],
+                    "Gone": RuntimeError("No folder named 'Gone'")}
+    r = app.config["POLLER"].sync_once()
+    assert r["ok"] and r["fetched"] == 2 and "Gone" in r["message"]
+    folders = {e["subject"]: e["folder"] for e in store.inbox()}
+    assert folders == {"Need a quote": "INBOX", "Weekly news": "Newsletter"}
+
+
+def test_inbox_failure_is_reported(ctx):
+    app, store, mail, llm, sent = ctx
+    mail.raws = RuntimeError("login refused")
+    r = app.config["POLLER"].sync_once()
+    assert not r["ok"] and "login refused" in r["message"]
+
+
+def test_snooze_and_wake(ctx):
+    app, store, mail, llm, sent = ctx
+    poller = app.config["POLLER"]
+    poller.sync_once()
+    eid = store.inbox()[0]["id"]
+    store.snooze(eid, dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=3))
+    assert store.waiting() == [] and len(store.inbox("snoozed")) == 1
+    sent.clear()
+    poller.sync_once(now=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=4))
+    assert store.get(eid)["status"] == "open"
+    # Back from snooze and still owed: it gets one fresh reminder.
+    assert [a[1] for a in sent if a[1].startswith("Still waiting")] == ["Still waiting on you: Jane Client"]
+
+
+def test_snooze_times():
+    fri = dt.datetime(2026, 12, 18, 16, 0).astimezone()
+    assert snooze_until("later", fri) == fri + dt.timedelta(hours=3)
+    assert snooze_until("tomorrow", fri).strftime("%a %H:%M") == "Sat 08:00"
+    assert snooze_until("monday", fri).strftime("%Y-%m-%d %H:%M") == "2026-12-21 08:00"
+
+
+def test_digest_once_per_weekday_morning(ctx):
+    app, store, mail, llm, sent = ctx
+    poller = app.config["POLLER"]
+    poller.sync_once()
+    sent.clear()
+    local = lambda y, mo, d, h, mi: dt.datetime(y, mo, d, h, mi).astimezone()
+    assert not poller.maybe_send_digest(local(2026, 12, 14, 7, 0))    # Monday, too early
+    assert poller.maybe_send_digest(local(2026, 12, 14, 7, 35))       # Monday 7:35
+    assert not poller.maybe_send_digest(local(2026, 12, 14, 9, 0))    # already sent today
+    assert not poller.maybe_send_digest(local(2026, 12, 19, 8, 0))    # Saturday
+    assert len(sent) == 1 and "1 waiting on you" in sent[0][1] and "Jane Client" in sent[0][2]
+
+
+def test_digest_text_when_nothing_waiting(tmp_path):
+    title, body = build_digest(Store(str(tmp_path / "d.db")), dt.datetime.now().astimezone())
+    assert "nobody is waiting" in title and "0 new" in body
+
+
+def test_reply_options_and_today_and_email_pages(ctx):
+    app, store, mail, llm, sent = ctx
+    llm.triage["reply_options"] = ["Yes, quote by Wednesday", "Ask which model", "Decline", "extra"]
+    app.config["POLLER"].sync_once()
+    row = store.inbox()[0]
+    assert row["reply_options"] == ["Yes, quote by Wednesday", "Ask which model", "Decline"]
+    c = app.test_client()
+    today = c.get("/").get_data(as_text=True)
+    assert "waiting on you" in today and "Need a quote" in today
+    page = c.get(f"/email/{row['id']}").get_data(as_text=True)
+    assert 'data-idea="Ask which model"' in page and "Snooze" in page
+
+
+def test_default_reply_options_for_older_emails(ctx):
+    app, store, mail, llm, sent = ctx
+    app.config["POLLER"].sync_once()
+    page = app.test_client().get(f"/email/{store.inbox()[0]['id']}").get_data(as_text=True)
+    assert f'data-idea="{DEFAULT_REPLY_OPTIONS[0]}"' in page
+
+
+def test_snooze_route_and_reply_options_dropped_when_no_reply_needed(ctx):
+    app, store, mail, llm, sent = ctx
+    app.config["POLLER"].sync_once()
+    eid = store.inbox()[0]["id"]
+    c = app.test_client()
+    c.post(f"/email/{eid}/snooze", data={"until": "later"})
+    assert store.get(eid)["status"] == "snoozed"
+    assert "back " in c.get("/inbox?view=snoozed").get_data(as_text=True)
+    assert normalize_triage({"needs_reply": False, "reply_options": ["x"]})["reply_options"] == []
+
+
+def test_helpers():
+    assert norm_subject("RE: Fwd:  Need a quote") == "need a quote"
+    assert safe_next("/inbox?view=all") == "/inbox?view=all"
+    assert safe_next("//evil.example") == "" and safe_next("https://evil.example") == ""
+
+
+class FakeIMAP:
+    """Just enough of imaplib.IMAP4_SSL for MailClient."""
+    def __init__(self, folders):
+        self.folders = folders  # name -> list of raw messages
+        self.selected = None
+        self.appended = []
+
+    def login(self, u, p):
+        return "OK", [b"ok"]
+
+    def select(self, name, readonly=False):
+        name = name.strip('"')
+        if name not in self.folders:
+            return "NO", [b"no such folder"]
+        self.selected = name
+        return "OK", [str(len(self.folders[name])).encode()]
+
+    def uid(self, cmd, *args):
+        msgs = self.folders[self.selected]
+        if cmd == "search":
+            return "OK", [" ".join(str(i + 1) for i in range(len(msgs))).encode()]
+        uids, spec = args
+        out = []
+        for u in uids.split(","):
+            raw = msgs[int(u) - 1]
+            out += [(f"{u} (BODY[] {{{len(raw)}}}".encode(), raw), b")"]
+        return "OK", out
+
+    def append(self, folder, flags, date, raw):
+        self.appended.append(folder)
+        return "OK", [b"done"]
+
+    def logout(self):
+        pass
+
+
+def test_mail_client_against_fake_imap():
+    from mail import MailClient
+    box = FakeIMAP({"INBOX": [raw_email()], "Sent": [sent_raw(), sent_raw(subject="Other")],
+                    "Drafts": []})
+    mc = MailClient(MailSettings(host="h", user="u", password="p"), imap_factory=lambda h, p: box)
+    items = mc.fetch_recent(set(), "INBOX")
+    assert [i.subject for i in items] == ["Need a quote"] and items[0].folder == "INBOX"
+    assert mc.fetch_recent({"<abc@client.com>"}, "INBOX") == []
+    sent = mc.fetch_sent()
+    assert len(sent) == 2 and "<abc@client.com>" in sent[0]["ids"] and "jane@client.com" in sent[0]["to"]
+    with pytest.raises(RuntimeError):
+        mc.fetch_recent(set(), "Missing")
+    mc.save_draft({"subject": "Need a quote", "sender_email": "jane@client.com"}, "Hi")
+    assert box.appended == ["Drafts"]

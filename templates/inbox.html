@@ -2,23 +2,27 @@
 {% block heading %}Inbox{% endblock %}
 {% block content %}
 <div class="tabs">
-  <a href="?view=attention" class="{{ 'on' if view=='attention' }}">Needs attention</a>
+  <a href="?view=attention" class="{{ 'on' if view=='attention' }}">Needs you</a>
   <a href="?view=all" class="{{ 'on' if view=='all' }}">All open</a>
+  <a href="?view=snoozed" class="{{ 'on' if view=='snoozed' }}">Snoozed{% if snoozed_count %} · {{ snoozed_count }}{% endif %}</a>
   <a href="?view=done" class="{{ 'on' if view=='done' }}">Done</a>
 </div>
 {% for e in rows %}
-<a class="card row" href="{{ url_for('email_view', email_id=e.id) }}">
-  <div class="top"><span class="from">{{ e.sender_name or e.sender_email }}</span><span>{{ e.received_at[:10] }}</span></div>
+<a class="card row {{ 'dim' if e.priority == 'low' }}" href="{{ url_for('email_view', email_id=e.id) }}">
+  <div class="top"><span class="from">{{ e.sender_name or e.sender_email }}</span><span>{{ e.received_at|localtime('%b %-d') }}</span></div>
   <div class="subj">{{ e.subject }}</div>
   <div>
-    {% if e.priority %}<span class="pill p-{{ e.priority }}">{{ e.priority }}</span>{% endif %}
-    {% if e.needs_reply and e.status == 'open' %}<span class="pill {{ 'p-urgent' if e.received_at is overdue else 'p-reply' }}">⏱ waiting {{ e.received_at|waiting }}</span>{% endif %}
-    {% if e.category %}<span class="pill p-low">{{ e.category }}</span>{% endif %}
+    {% if e.needs_reply and e.status == 'open' %}<span class="pill {{ 'p-urgent' if e.received_at is overdue else 'p-reply' }}">waiting {{ e.received_at|waiting }}</span>{% endif %}
+    {% if e.replied_at %}<span class="pill p-reply">replied</span>{% endif %}
+    {% if e.status == 'snoozed' and e.snoozed_until %}<span class="pill p-reply">back {{ e.snoozed_until|localtime('%a %-I:%M %p') }}</span>{% endif %}
+    {% if e.priority in ('urgent','high') %}<span class="pill p-{{ e.priority }}">{{ e.priority }}</span>{% endif %}
     {% if e.due_date %}<span class="pill p-high">due {{ e.due_date }}</span>{% endif %}
+    {% if e.category %}<span class="pill p-low">{{ e.category }}</span>{% endif %}
+    {% if e.folder and e.folder != 'INBOX' %}<span class="pill p-low">{{ e.folder }}</span>{% endif %}
   </div>
   <div class="sum">{% if e.summary %}{{ e.summary }}{% elif e.triage_error %}Waiting for the AI model…{% else %}Summarizing…{% endif %}</div>
 </a>
 {% else %}
-<div class="empty">{% if view=='attention' %}Nothing needs you right now. 🎉{% else %}No emails here.{% endif %}</div>
+<div class="empty">{% if view=='attention' %}Nothing needs you right now. 🎉{% elif view=='snoozed' %}Nothing snoozed.{% else %}No emails here.{% endif %}</div>
 {% endfor %}
 {% endblock %}
