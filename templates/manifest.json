@@ -1,0 +1,9 @@
+{
+  "name": "Datum Labs AI",
+  "short_name": "Datum Labs",
+  "start_url": "{{ url_for('inbox') }}",
+  "display": "standalone",
+  "background_color": "#f5f6f8",
+  "theme_color": "#1f3a5f",
+  "icons": [{"src": "{{ url_for('static', filename='icon.svg') }}", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}]
+}

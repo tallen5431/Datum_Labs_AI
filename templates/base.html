@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f3a5f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Datum Labs">
+<link rel="manifest" href="{{ url_for('manifest') }}">
+<link rel="icon" href="{{ url_for('static', filename='icon.svg') }}">
+<link rel="apple-touch-icon" href="{{ url_for('static', filename='icon.svg') }}">
+<title>{% block title %}Datum Labs AI{% endblock %}</title>
+<style>
+:root{--bg:#f5f6f8;--card:#fff;--text:#1b1f24;--muted:#667085;--line:#e4e7ec;--brand:#1f3a5f;
+--urgent:#d92d20;--high:#dc6803;--normal:#475467;--low:#98a2b3;--ok:#067647}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1318;--card:#181e26;--text:#e6e9ee;--muted:#98a2b3;--line:#2a323d;--brand:#7aa7e0;--normal:#b0b8c4}}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);padding-bottom:calc(72px + env(safe-area-inset-bottom))}
+a{color:inherit;text-decoration:none}
+header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:calc(10px + env(safe-area-inset-top)) 16px 10px;display:flex;align-items:center;gap:12px}
+header h1{font-size:18px;margin:0;flex:1}
+header .sub{font-size:12px;color:var(--muted)}
+main{max-width:760px;margin:0 auto;padding:12px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--line);background:var(--card);color:var(--text);border-radius:10px;padding:10px 14px;font-size:15px;cursor:pointer;min-height:44px}
+.btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}
+@media (prefers-color-scheme:dark){.btn.primary{color:#0f1318}}
+.btn.small{min-height:36px;padding:6px 10px;font-size:14px}
+.tabs{display:flex;gap:6px;overflow-x:auto;margin:4px 0 12px}
+.tabs a{padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);white-space:nowrap;font-size:14px}
+.tabs a.on{background:var(--brand);border-color:var(--brand);color:#fff}
+@media (prefers-color-scheme:dark){.tabs a.on{color:#0f1318}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
+.row{display:block}
+.row .top{display:flex;justify-content:space-between;gap:8px;font-size:14px;color:var(--muted)}
+.row .from{font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .subj{font-weight:600;margin:2px 0 4px}
+.row .sum{color:var(--muted);font-size:15px}
+.pill{display:inline-block;font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;border:1px solid currentColor;margin-right:4px}
+.p-urgent{color:var(--urgent)}.p-high{color:var(--high)}.p-normal{color:var(--normal)}.p-low{color:var(--low)}
+.p-reply{color:var(--brand)}
+.flash{padding:10px 14px;border-radius:10px;margin-bottom:10px;font-size:15px}
+.flash.ok{background:#ecfdf3;color:var(--ok)}.flash.error{background:#fef3f2;color:var(--urgent)}
+@media (prefers-color-scheme:dark){.flash.ok{background:#0b2b1d}.flash.error{background:#3a1512}}
+.muted{color:var(--muted)}
+.empty{text-align:center;color:var(--muted);padding:40px 12px}
+textarea,input[type=text]{width:100%;font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px}
+textarea{min-height:220px}
+pre.body{white-space:pre-wrap;word-wrap:break-word;font-family:inherit;font-size:15px;line-height:1.5;margin:0}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+ul.tasks{padding-left:20px;margin:6px 0}
+nav.bottom{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:flex;padding-bottom:env(safe-area-inset-bottom);z-index:5}
+nav.bottom a,nav.bottom button{flex:1;text-align:center;padding:10px 0 8px;font-size:12px;color:var(--muted);background:none;border:0;font-family:inherit;cursor:pointer}
+nav.bottom .ico{display:block;font-size:22px;line-height:1.1}
+nav.bottom .on{color:var(--brand);font-weight:600}
+h2{font-size:17px;margin:0 0 8px}
+</style>
+</head>
+<body>
+<header>
+  {% block back %}{% endblock %}
+  <div style="flex:1;min-width:0">
+    <h1>{% block heading %}Datum Labs{% endblock %}</h1>
+    <div class="sub">{% if not mail_configured %}Mail not connected — see README{% elif last_sync %}{{ 'Synced' if last_sync.ok else 'Sync failed' }} {{ last_sync.at }} UTC{% else %}Not synced yet{% endif %}</div>
+  </div>
+</header>
+<main>
+  {% for cat, msg in get_flashed_messages(with_categories=true) %}<div class="flash {{ cat }}">{{ msg }}</div>{% endfor %}
+  {% block content %}{% endblock %}
+</main>
+<nav class="bottom">
+  <a href="{{ url_for('inbox') }}" class="{{ 'on' if request.endpoint in ('inbox','email_view') }}"><span class="ico">✉️</span>Inbox</a>
+  <a href="{{ url_for('tasks') }}" class="{{ 'on' if request.endpoint == 'tasks' }}"><span class="ico">✅</span>Tasks</a>
+  <form method="post" action="{{ url_for('sync') }}" style="flex:1;display:flex" onsubmit="this.querySelector('button').textContent='Syncing…'">
+    <input type="hidden" name="next" value="{{ request.full_path }}">
+    <button type="submit"><span class="ico">🔄</span>Sync</button>
+  </form>
+</nav>
+<script>
+// One-tap copy: any button with data-copy="<element id>" copies that element's text.
+// Falls back to a hidden textarea when the Clipboard API is unavailable (plain-HTTP on a LAN).
+document.addEventListener("click", async (ev) => {
+  const btn = ev.target.closest("[data-copy]"); if (!btn) return;
+  const el = document.getElementById(btn.dataset.copy); if (!el) return;
+  const text = ("value" in el ? el.value : el.innerText).trim();
+  try { await navigator.clipboard.writeText(text); }
+  catch (_) { const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t);
+              t.select(); document.execCommand("copy"); t.remove(); }
+  const old = btn.textContent; btn.textContent = "✓ Copied"; setTimeout(() => btn.textContent = old, 1500);
+});
+</script>
+<script>if("serviceWorker" in navigator){navigator.serviceWorker.register("{{ url_for('service_worker') }}")}</script>
+</body>
+</html>

@@ -1,0 +1,99 @@
+"""Settings for Datum Labs AI, all read from environment variables.
+
+Kept in one place so the HTTP Server Manager card (or a .env file) can change
+anything without editing code. Nothing secret has a default.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from dataclasses import dataclass, field
+
+logging.basicConfig(level=logging.INFO,
+                    format="[%(asctime)s] %(levelname)s in %(module)s: %(message)s")
+logger = logging.getLogger("datum_labs_ai")
+
+
+def _int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, "").strip() or default)
+    except ValueError:
+        logger.warning("%s is not a number; using %s", name, default)
+        return default
+
+
+def _bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    return raw in ("1", "true", "yes", "on")
+
+
+@dataclass
+class MailSettings:
+    host: str = ""
+    port: int = 993
+    user: str = ""
+    password: str = ""
+    folder: str = "INBOX"
+    drafts_folder: str = "Drafts"
+    lookback_days: int = 7
+    max_per_sync: int = 50
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.host and self.user and self.password)
+
+
+@dataclass
+class Settings:
+    host: str = "0.0.0.0"
+    port: int = 8075
+    db_path: str = "datum.db"
+    ollama_host: str = "http://127.0.0.1:11434"
+    ollama_model: str = "llama3.1:8b"
+    poll_minutes: int = 5
+    ntfy_url: str = ""          # e.g. https://ntfy.sh/datum-labs-<random>
+    ntfy_token: str = ""
+    notify_min_priority: str = "high"   # urgent | high | normal
+    reply_remind_hours: int = 24        # nudge when someone has waited this long
+    business_context: str = ""
+    signature: str = ""
+    auth_user: str = ""
+    auth_password: str = ""
+    poller_enabled: bool = True
+    mail: MailSettings = field(default_factory=MailSettings)
+
+
+def load_settings() -> Settings:
+    base = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").strip().rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3]
+    return Settings(
+        host=os.getenv("HOST", "0.0.0.0"),
+        port=_int("PORT", 8075),
+        db_path=os.getenv("DATUM_DB", "datum.db"),
+        ollama_host=base,
+        ollama_model=os.getenv("OLLAMA_MODEL", "llama3.1:8b"),
+        poll_minutes=max(1, _int("POLL_MINUTES", 5)),
+        ntfy_url=os.getenv("NTFY_URL", "").strip(),
+        ntfy_token=os.getenv("NTFY_TOKEN", "").strip(),
+        notify_min_priority=os.getenv("NOTIFY_MIN_PRIORITY", "high").strip().lower(),
+        reply_remind_hours=max(1, _int("REPLY_REMIND_HOURS", 24)),
+        business_context=os.getenv("BUSINESS_CONTEXT", "").strip(),
+        signature=os.getenv("EMAIL_SIGNATURE", "").replace("\\n", "\n"),
+        auth_user=os.getenv("DATUM_AUTH_USER", "").strip(),
+        auth_password=os.getenv("DATUM_AUTH_PASSWORD", ""),
+        poller_enabled=_bool("POLLER_ENABLED", True),
+        mail=MailSettings(
+            host=os.getenv("MAIL_IMAP_HOST", "").strip(),
+            port=_int("MAIL_IMAP_PORT", 993),
+            user=os.getenv("MAIL_USER", "").strip(),
+            password=os.getenv("MAIL_PASSWORD", ""),
+            folder=os.getenv("MAIL_FOLDER", "INBOX"),
+            drafts_folder=os.getenv("MAIL_DRAFTS_FOLDER", "Drafts"),
+            lookback_days=max(1, _int("MAIL_LOOKBACK_DAYS", 7)),
+            max_per_sync=max(1, _int("MAIL_MAX_PER_SYNC", 50)),
+        ),
+    )

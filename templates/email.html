@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% block title %}{{ e.subject }} — Datum Labs AI{% endblock %}
+{% block back %}<a class="btn small" href="{{ url_for('inbox') }}">‹ Back</a>{% endblock %}
+{% block heading %}{{ e.subject }}{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="muted" style="font-size:14px">{{ e.sender_name }} &lt;{{ e.sender_email }}&gt; · {{ e.received_at[:16].replace('T',' ') }} UTC</div>
+  <div style="margin:8px 0">
+    {% if e.priority %}<span class="pill p-{{ e.priority }}">{{ e.priority }}</span>{% endif %}
+    {% if e.needs_reply and e.status == 'open' %}<span class="pill {{ 'p-urgent' if e.received_at is overdue else 'p-reply' }}">⏱ waiting {{ e.received_at|waiting }}</span>{% endif %}
+    {% if e.category %}<span class="pill p-low">{{ e.category }}</span>{% endif %}
+    {% if e.due_date %}<span class="pill p-high">due {{ e.due_date }}</span>{% endif %}
+  </div>
+  <h2>Summary</h2>
+  <div id="summary-text">{{ e.summary or 'Not summarized yet.' }}</div>
+  {% if e.triage_error and not e.summary %}<div class="muted" style="font-size:14px;margin-top:4px">{{ e.triage_error }}</div>{% endif %}
+  {% if e.action_items %}<h2 style="margin-top:12px">To do</h2><ul class="tasks">{% for t in e.action_items %}<li>{{ t }}</li>{% endfor %}</ul>{% endif %}
+  <div class="actions">
+    <form method="post" action="{{ url_for('set_status', email_id=e.id) }}">
+      <input type="hidden" name="status" value="{{ 'open' if e.status=='done' else 'done' }}">
+      <button class="btn">{{ '↩︎ Reopen' if e.status=='done' else '✓ Mark done' }}</button>
+    </form>
+    <form method="post" action="{{ url_for('retriage', email_id=e.id) }}"><button class="btn">↻ Re-summarize</button></form>
+    <button class="btn" type="button" data-copy="summary-text">📋 Copy summary</button>
+  </div>
+</div>
+
+<div class="card" id="draft">
+  <h2>Reply</h2>
+  <form method="post" action="{{ url_for('make_draft', email_id=e.id) }}" onsubmit="this.querySelector('button').textContent='Writing…'">
+    <input type="text" name="instructions" placeholder="Optional: what to say (e.g. “yes, can start Monday, quote to follow”)">
+    <div class="actions"><button class="btn primary">✨ {{ 'Rewrite draft' if e.draft else 'Draft a reply' }}</button></div>
+  </form>
+  {% if e.draft %}
+  <form method="post" action="{{ url_for('save_draft', email_id=e.id) }}" style="margin-top:12px">
+    <textarea name="body" id="draft-body">{{ e.draft }}</textarea>
+    <div class="actions">
+      <button class="btn primary">Save to Drafts folder</button>
+      <button class="btn" type="button" data-copy="draft-body">📋 Copy reply</button>
+    </div>
+    <div class="muted" style="font-size:13px;margin-top:6px">Nothing is sent automatically. The draft appears in your mail app’s Drafts, ready to review and send.</div>
+  </form>
+  {% endif %}
+</div>
+
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+    <h2 style="margin:0">Original email</h2>
+    <button class="btn small" type="button" data-copy="full-email">📋 Copy email</button>
+  </div>
+  <pre class="body" style="margin-top:8px">{{ e.body }}</pre>
+  <textarea id="full-email" hidden>From: {{ e.sender_name }} <{{ e.sender_email }}>
+Date: {{ e.received_at[:16].replace('T',' ') }} UTC
+Subject: {{ e.subject }}
+
+{{ e.body }}</textarea>
+</div>
+{% endblock %}
