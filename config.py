@@ -111,6 +111,24 @@ class Settings:
     mail: MailSettings = field(default_factory=MailSettings)
 
 
+def business_context(owner: str, context: str) -> str:
+    """What the model is told about who it works for. The .env.example placeholder
+    ("Datum Labs is a ... We serve ...") is ignored rather than fed to the model."""
+    owner, context = owner.strip(), context.strip()
+    if "..." in context or "…" in context:
+        logger.warning("BUSINESS_CONTEXT still has the example's '...' placeholders; ignoring it")
+        context = ""
+    parts = [f"The owner is {owner}." if owner else "", context]
+    return " ".join(p for p in parts if p)
+
+
+def signature(sig: str, owner: str) -> str:
+    sig = sig.replace("\\n", "\n").strip()
+    if not sig and owner.strip():
+        sig = f"Best regards,\n{owner.strip()}"
+    return sig
+
+
 def load_settings() -> Settings:
     base = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").strip().rstrip("/")
     if base.endswith("/v1"):
@@ -128,8 +146,8 @@ def load_settings() -> Settings:
         digest_time=os.getenv("DIGEST_TIME", "07:30").strip(),
         digest_days=os.getenv("DIGEST_DAYS", "mon-fri").strip().lower(),
         reply_remind_hours=max(1, _int("REPLY_REMIND_HOURS", 24)),
-        business_context=os.getenv("BUSINESS_CONTEXT", "").strip(),
-        signature=os.getenv("EMAIL_SIGNATURE", "").replace("\\n", "\n"),
+        business_context=business_context(os.getenv("OWNER_NAME", ""), os.getenv("BUSINESS_CONTEXT", "")),
+        signature=signature(os.getenv("EMAIL_SIGNATURE", ""), os.getenv("OWNER_NAME", "")),
         auth_user=os.getenv("DATUM_AUTH_USER", "").strip(),
         auth_password=os.getenv("DATUM_AUTH_PASSWORD", ""),
         poller_enabled=_bool("POLLER_ENABLED", True),

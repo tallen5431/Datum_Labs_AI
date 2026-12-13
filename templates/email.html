@@ -3,6 +3,94 @@
 {% block back %}<a class="btn small" href="javascript:history.length>1?history.back():location.assign('{{ url_for('inbox') }}')">‹ Back</a>{% endblock %}
 {% block heading %}{{ e.subject }}{% endblock %}
 {% block content %}
+{% set wants_reply = e.needs_reply or e.draft %}
+
+{# 1. What it is #}
+<div class="card">
+  <div class="top" style="display:flex;justify-content:space-between;gap:8px">
+    <span style="font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis">{% if e.priority in ('urgent','high') %}<span class="pdot {{ e.priority }}" title="{{ e.priority }} priority"></span>{% endif %}{{ e.sender_name or e.sender_email }}</span>
+    <span class="muted" style="font-size:14px;white-space:nowrap">{{ e.received_at|localtime('%a %b %-d, %-I:%M %p') }}</span>
+  </div>
+  <div class="muted" style="font-size:13px">{{ e.sender_email }}{% if e.folder and e.folder != 'INBOX' %} · in {{ e.folder }}{% endif %}</div>
+  <div class="meta" style="margin:8px 0 10px">
+    {% if e.needs_reply and e.status == 'open' %}<span class="{{ 'late' if e.received_at is overdue else 'wait' }}">⏱ waiting {{ e.received_at|waiting }}</span>{% endif %}
+    {% if e.replied_at %}<span>✓ you replied {{ e.replied_at|localtime('%a %-I:%M %p') }}</span>{% endif %}
+    {% if e.status == 'snoozed' and e.snoozed_until %}<span class="wait">💤 snoozed until {{ e.snoozed_until|localtime('%a %-I:%M %p') }}</span>{% endif %}
+    {% if e.status == 'done' and not e.replied_at %}<span>✓ done</span>{% endif %}
+    {% if e.due_date %}<span class="soon">due {{ e.due_date }}</span>{% endif %}
+    {% if e.priority %}<span>{{ e.priority }} priority</span>{% endif %}
+    {% if e.category %}<span>{{ e.category }}</span>{% endif %}
+  </div>
+  <div id="summary-text" style="font-size:17px">{{ e.summary or 'Not summarized yet.' }}</div>
+  {% if e.triage_error and not e.summary %}<div class="muted" style="font-size:14px;margin-top:4px">{{ e.triage_error }}</div>{% endif %}
+  {% if e.action_items %}<ul class="tasks" style="margin-top:10px">{% for t in e.action_items %}<li>{{ t }}</li>{% endfor %}</ul>{% endif %}
+  <div class="links">
+    <button type="button" data-copy="summary-text">Copy summary</button>
+    <form method="post" action="{{ url_for('retriage', email_id=e.id) }}" onsubmit="this.querySelector('button').textContent='Summarizing…'"><button>Summarize again</button></form>
+  </div>
+</div>
+
+{# 2. Reply: the main job for most emails, so it comes before the email itself #}
+{% macro reply_body() %}
+  <form method="post" action="{{ url_for('make_draft', email_id=e.id) }}" id="draft-form">
+    {% if options %}
+    <div class="chips" style="margin-bottom:10px">
+      {% for o in options %}<button type="button" data-idea="{{ o }}">{{ o }}</button>{% endfor %}
+    </div>
+    {% endif %}
+    <input type="text" name="instructions" id="own-instructions" placeholder="{{ 'Or say what to write…' if options else 'What to say, e.g. “thanks, not right now”' }}">
+    <div class="actions"><button class="btn primary" type="submit" style="flex:1">✨ {{ 'Write a new draft' if e.draft else 'Draft a reply' }}</button></div>
+  </form>
+  {% if e.draft %}
+  <form method="post" action="{{ url_for('save_draft', email_id=e.id) }}" style="margin-top:14px">
+    <textarea name="body" id="draft-body" aria-label="Draft reply">{{ e.draft }}</textarea>
+    <div class="actions">
+      <button class="btn primary" style="flex:1">Save to Drafts</button>
+      <button class="btn" type="button" style="flex:1" data-copy="draft-body" data-copied-url="{{ url_for('draft_copied', email_id=e.id) }}">📋 Copy</button>
+    </div>
+    <div class="muted" style="font-size:13px;margin-top:6px">Nothing is sent automatically. Saved drafts appear in your mail app’s Drafts, threaded on this email.</div>
+  </form>
+  {% endif %}
+{% endmacro %}
+{% if wants_reply %}
+<div class="card" id="draft"><h2>Reply</h2>{{ reply_body() }}</div>
+{% else %}
+<details class="fold" id="draft"><summary>✍️ Write a reply anyway ▾</summary><div class="card">{{ reply_body() }}</div></details>
+{% endif %}
+
+{# 3. The email itself, folded when there is a summary #}
+<details class="card" {{ 'open' if not e.summary }}>
+  <summary style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:8px">
+    <h2 style="margin:0">Original email ▾</h2>
+    <button class="btn small" type="button" data-copy="full-email" onclick="event.stopPropagation()">📋 Copy email</button>
+  </summary>
+  <pre class="body" style="margin-top:10px">{{ e.body }}</pre>
+</details>
+<textarea id="full-email" hidden>From: {{ e.sender_name }} <{{ e.sender_email }}>
+Date: {{ e.received_at|localtime('%a %b %-d %Y, %-I:%M %p') }}
+Subject: {{ e.subject }}
+
+{{ e.body }}</textarea>
+
+{# 4. What to do with it: always within thumb reach #}
+<div class="actionbar">
+  <form method="post" action="{{ url_for('set_status', email_id=e.id) }}">
+    <input type="hidden" name="status" value="{{ 'open' if e.status in ('done','snoozed') else 'done' }}">
+    <input type="hidden" name="next" value="{{ url_for('inbox') }}">
+    <button class="btn {{ '' if e.status in ('done','snoozed') else 'primary' }}">{{ '↩︎ Back to inbox' if e.status in ('done','snoozed') else '✓ Done' }}</button>
+  </form>
+  {% if e.status == 'open' %}
+  <form method="post" action="{{ url_for('snooze', email_id=e.id) }}">
+    <select name="until" class="btn" aria-label="Snooze" onchange="this.form.submit()">
+      <option value="" selected disabled>💤 Snooze…</option>
+      <option value="later">For 3 hours</option>
+      <option value="tomorrow">Until tomorrow 8 AM</option>
+      <option value="monday">Until Monday 8 AM</option>
+    </select>
+  </form>
+  {% endif %}
+</div>
+
 <script>
 // Tapping a reply idea puts it in the box and drafts it; Enter in the box drafts what you typed.
 document.addEventListener("click", (ev) => {
@@ -17,75 +105,4 @@ document.addEventListener("submit", (ev) => {
   ev.target.querySelector(".primary").textContent = "Writing…";
 });
 </script>
-<div class="card">
-  <div class="muted" style="font-size:14px">{{ e.sender_name }} &lt;{{ e.sender_email }}&gt; · {{ e.received_at|localtime }}{% if e.folder and e.folder != 'INBOX' %} · in {{ e.folder }}{% endif %}</div>
-  <div style="margin:8px 0">
-    {% if e.priority %}<span class="pill p-{{ e.priority }}">{{ e.priority }}</span>{% endif %}
-    {% if e.needs_reply and e.status == 'open' %}<span class="pill {{ 'p-urgent' if e.received_at is overdue else 'p-reply' }}">⏱ waiting {{ e.received_at|waiting }}</span>{% endif %}
-    {% if e.replied_at %}<span class="pill p-reply">you replied {{ e.replied_at|localtime('%a %-I:%M %p') }}</span>{% endif %}
-    {% if e.status == 'snoozed' and e.snoozed_until %}<span class="pill p-reply">snoozed until {{ e.snoozed_until|localtime('%a %-I:%M %p') }}</span>{% endif %}
-    {% if e.category %}<span class="pill p-low">{{ e.category }}</span>{% endif %}
-    {% if e.due_date %}<span class="pill p-high">due {{ e.due_date }}</span>{% endif %}
-  </div>
-  <h2>Summary</h2>
-  <div id="summary-text">{{ e.summary or 'Not summarized yet.' }}</div>
-  {% if e.triage_error and not e.summary %}<div class="muted" style="font-size:14px;margin-top:4px">{{ e.triage_error }}</div>{% endif %}
-  {% if e.action_items %}<h2 style="margin-top:12px">To do</h2><ul class="tasks">{% for t in e.action_items %}<li>{{ t }}</li>{% endfor %}</ul>{% endif %}
-  <div class="actions">
-    <form method="post" action="{{ url_for('set_status', email_id=e.id) }}">
-      <input type="hidden" name="status" value="{{ 'open' if e.status in ('done','snoozed') else 'done' }}">
-      <input type="hidden" name="next" value="{{ url_for('inbox') }}">
-      <button class="btn">{{ '↩︎ Back to inbox' if e.status in ('done','snoozed') else '✓ Done' }}</button>
-    </form>
-    {% if e.status == 'open' %}
-    <form method="post" action="{{ url_for('snooze', email_id=e.id) }}" style="display:flex;gap:6px">
-      <select name="until" aria-label="Snooze until" class="btn" style="padding-right:6px">
-        <option value="later">In 3 hours</option>
-        <option value="tomorrow" selected>Tomorrow 8 AM</option>
-        <option value="monday">Monday 8 AM</option>
-      </select>
-      <button class="btn">💤 Snooze</button>
-    </form>
-    {% endif %}
-    <form method="post" action="{{ url_for('retriage', email_id=e.id) }}"><button class="btn">↻ Re-summarize</button></form>
-    <button class="btn" type="button" data-copy="summary-text">📋 Copy summary</button>
-  </div>
-</div>
-
-<div class="card" id="draft">
-  <h2>Reply</h2>
-  <form method="post" action="{{ url_for('make_draft', email_id=e.id) }}" id="draft-form">
-    {% if options %}
-    <div class="muted" style="font-size:14px;margin-bottom:8px">Tap an idea to draft it, or write your own below.</div>
-    <div class="chips" style="margin-bottom:12px">
-      {% for o in options %}<button type="button" data-idea="{{ o }}">{{ o }}</button>{% endfor %}
-    </div>
-    {% endif %}
-    <input type="text" name="instructions" id="own-instructions" placeholder="What to say, e.g. “yes, can start Monday, quote to follow”">
-    <div class="actions"><button class="btn primary" type="submit">✨ {{ 'Rewrite draft' if e.draft else 'Draft a reply' }}</button></div>
-  </form>
-  {% if e.draft %}
-  <form method="post" action="{{ url_for('save_draft', email_id=e.id) }}" style="margin-top:12px">
-    <textarea name="body" id="draft-body">{{ e.draft }}</textarea>
-    <div class="actions">
-      <button class="btn primary">Save to Drafts folder</button>
-      <button class="btn" type="button" data-copy="draft-body" data-copied-url="{{ url_for('draft_copied', email_id=e.id) }}">📋 Copy reply</button>
-    </div>
-    <div class="muted" style="font-size:13px;margin-top:6px">Nothing is sent automatically. The draft appears in your mail app’s Drafts, ready to review and send.</div>
-  </form>
-  {% endif %}
-</div>
-
-<div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-    <h2 style="margin:0">Original email</h2>
-    <button class="btn small" type="button" data-copy="full-email">📋 Copy email</button>
-  </div>
-  <pre class="body" style="margin-top:8px">{{ e.body }}</pre>
-  <textarea id="full-email" hidden>From: {{ e.sender_name }} <{{ e.sender_email }}>
-Date: {{ e.received_at[:16].replace('T',' ') }} UTC
-Subject: {{ e.subject }}
-
-{{ e.body }}</textarea>
-</div>
 {% endblock %}

@@ -73,6 +73,7 @@ MIGRATIONS = {
     "reply_options": "TEXT",          # JSON list of short reply ideas
     "snoozed_until": "TEXT",          # ISO 8601 UTC
     "replied_at": "TEXT",             # ISO 8601 UTC, from the Sent folder
+    "triage_version": "INTEGER DEFAULT 1",   # assistant.PROMPT_VERSION that wrote the summary
 }
 
 PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
@@ -148,11 +149,12 @@ class Store:
     def set_triage(self, email_id: int, triage: Dict[str, Any]) -> None:
         self._exec(
             """UPDATE emails SET summary=?, priority=?, category=?, needs_reply=?,
-               action_items=?, due_date=?, reply_options=?, triage_error=NULL WHERE id=?""",
+               action_items=?, due_date=?, reply_options=?, triage_version=?, triage_error=NULL
+               WHERE id=?""",
             (triage.get("summary", ""), triage.get("priority", "normal"),
              triage.get("category", ""), 1 if triage.get("needs_reply") else 0,
              json.dumps(triage.get("action_items") or []), triage.get("due_date") or None,
-             json.dumps(triage.get("reply_options") or []), email_id))
+             json.dumps(triage.get("reply_options") or []), triage.get("version", 1), email_id))
 
     def set_triage_error(self, email_id: int, error: str) -> None:
         self._exec("UPDATE emails SET triage_error=? WHERE id=?", (error[:500], email_id))
@@ -215,10 +217,12 @@ class Store:
         rows = self._rows("SELECT * FROM emails WHERE id=?", (email_id,))
         return rows[0] if rows else None
 
-    def untriaged(self, limit: int = 20) -> List[Dict[str, Any]]:
+    def untriaged(self, limit: int = 20, version: int = 1) -> List[Dict[str, Any]]:
+        """Never-summarized emails first, then open ones summarized by older prompts."""
         return self._rows(
-            "SELECT * FROM emails WHERE summary IS NULL ORDER BY received_at DESC LIMIT ?",
-            (limit,))
+            """SELECT * FROM emails WHERE summary IS NULL
+               OR (status != 'done' AND COALESCE(triage_version, 1) < ?)
+               ORDER BY summary IS NOT NULL, received_at DESC LIMIT ?""", (version, limit))
 
     def inbox(self, status: str = "open", limit: int = 200) -> List[Dict[str, Any]]:
         order = "snoozed_until" if status == "snoozed" else "received_at DESC"

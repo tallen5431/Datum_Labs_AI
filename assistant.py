@@ -10,30 +10,47 @@ from typing import Any, Callable, Dict, List, Optional
 from ollama_client import OllamaClient, parse_json_reply
 
 PRIORITIES = ("urgent", "high", "normal", "low")
-CATEGORIES = ("client", "quote/sales", "project", "billing", "vendor", "scheduling",
-              "admin", "newsletter", "spam", "other")
+CATEGORIES = ("client", "quote/sales", "project", "billing", "vendor", "cold outreach",
+              "scheduling", "admin", "newsletter", "spam", "other")
 
-TRIAGE_PROMPT = """You are the email assistant for Datum Labs (a small business).
-{context}
-Read the email and reply with ONLY a JSON object with these keys:
-  "summary":      1-3 plain sentences: who wants what, and by when.
-  "priority":     one of {priorities}. urgent = money, a client blocked, or a deadline within 48h.
-                  low = newsletters, marketing, automated notices.
-  "category":     one of {categories}.
-  "needs_reply":  true if a person expects an answer from us, else false.
-  "action_items": list of short imperative tasks for us (empty list if none).
-  "due_date":     a YYYY-MM-DD date if the email names a deadline, else null.
-  "reply_options": if needs_reply, exactly 3 different directions a reply could take, each
-                  under 7 words, written as an instruction (e.g. "Yes, send quote by Wednesday",
-                  "Ask which model they need", "Politely decline this one"). Else an empty list.
-Do not invent facts that are not in the email."""
+# Bump when the prompts change: open emails summarized by an older version are
+# summarized again in the background so they pick up the improvement.
+PROMPT_VERSION = 2
 
-DRAFT_PROMPT = """You write email replies on behalf of the owner of Datum Labs.
+TRIAGE_PROMPT = """You sort email for the owner of Datum Labs, a small business.
 {context}
-Write a reply to the email below. Be concise, professional and friendly.
-Do not promise prices, dates or commitments that are not in the email or the owner's
-instructions; leave a clear [placeholder] instead. Return only the reply body —
-no subject line, no "Here is a draft".{signature_note}"""
+The newest message is at the top; quoted older messages below it are only context.
+Reply with ONLY a JSON object with these keys:
+  "summary": 1-2 plain sentences: who wants what from us, and by when. Say so if they are
+      chasing an earlier request or have been waiting.
+  "priority": one of {priorities}.
+      urgent = money owed to us, a customer blocked, or a deadline within 48 hours.
+      high = a customer or prospective customer asking for a quote, an order or an update,
+             or chasing an earlier request. Customers waiting on us are never "normal".
+      normal = other genuine correspondence.
+      low = cold outreach (someone selling us a service we did not ask for), newsletters,
+            marketing and automated notices.
+  "category": one of {categories}. "cold outreach" = an unsolicited sales pitch to us.
+  "needs_reply": true only if a customer, prospective customer, supplier we use or partner
+      expects an answer. Cold outreach, newsletters and automated mail: false.
+  "action_items": short tasks for us naming the person, e.g. "Send Wanda a quote for 4 center
+      caps". If they are waiting on us, include giving them an update. Empty list if none.
+  "due_date": a YYYY-MM-DD date if the email names a deadline, else null.
+  "reply_options": if needs_reply, 3 different replies the owner might realistically send to
+      THIS email, each under 8 words, written as an instruction. Fit them to the situation:
+      a customer waiting on us gets options like giving a status update, a date, or asking for
+      what we still need, never declining. Else an empty list.
+Use only facts from the email."""
+
+DRAFT_PROMPT = """You write email replies as the owner of Datum Labs.
+{context}
+You are replying TO the sender of the email below. Datum Labs is "we"; the sender is the
+other party. Never describe the sender's company or product as ours, or ours as theirs.
+Follow the owner's instructions for what to say. Be concise, warm and professional.
+Never invent facts: do not state prices, dates, progress on work, or commitments that are
+not in the email or the instructions. Put a short [placeholder] instead, e.g. [ready date].
+Return only the body: start with a greeting using their first name and end with your last
+sentence. No subject line, no sign-off, no name; the signature is added automatically."""
 
 
 def _context(business_context: str) -> str:
@@ -126,7 +143,7 @@ def normalize_triage(data: Dict[str, Any]) -> Dict[str, Any]:
     options = [str(o).strip().rstrip(".")[:60] for o in options if str(o).strip()][:3] if needs else []
     return {"summary": str(data.get("summary") or "").strip(), "priority": priority,
             "category": category, "needs_reply": bool(needs), "action_items": items,
-            "due_date": due, "reply_options": options}
+            "due_date": due, "reply_options": options, "version": PROMPT_VERSION}
 
 
 def draft_reply(client: OllamaClient, email_row: Dict[str, Any], instructions: str = "",
@@ -147,13 +164,33 @@ def draft_reply(client: OllamaClient, email_row: Dict[str, Any], instructions: s
             record(kind="draft", email=email_row, stats=stats, instructions=instructions,
                    error=str(exc), seconds=time.monotonic() - start, flags=["model call failed"])
         raise
-    body = raw
+    body = clean_draft(raw)
     if signature:
         body = body.rstrip() + "\n\n" + signature.strip()
     if record:
         record(kind="draft", email=email_row, stats=stats, instructions=instructions, raw=raw,
                seconds=time.monotonic() - start, flags=draft_flags(raw, bool(signature)))
     return body
+
+
+_CHATTER = re.compile(r"(?i)^\s*(here is|here's|sure|certainly|below is)\b[^\n]*\n+")
+_SIGNOFF = re.compile(r"(?i)^\s*(best( regards| wishes)?|kind regards|warm regards|regards|sincerely|"
+                      r"thanks( again)?|thank you|many thanks|cheers|all the best)\s*[,.!]?\s*$")
+
+
+def clean_draft(text: str) -> str:
+    """Drop a leading 'Here is a draft:' line and the model's own sign-off and name,
+    so every draft ends the same way: with the configured signature."""
+    t = _CHATTER.sub("", text.strip(), count=1).strip()
+    lines = t.splitlines()
+    for i in range(len(lines) - 1, max(len(lines) - 6, -1), -1):
+        if _SIGNOFF.match(lines[i]):
+            lines = lines[:i]
+            break
+    else:  # no sign-off phrase: still drop a bare trailing placeholder like [Your Name]
+        while lines and re.fullmatch(r"\s*\[[^\]]*name[^\]]*\]\s*", lines[-1], re.I):
+            lines.pop()
+    return "\n".join(lines).strip()
 
 
 def draft_flags(text: str, has_signature: bool) -> List[str]:
@@ -165,8 +202,9 @@ def draft_flags(text: str, has_signature: bool) -> List[str]:
         flags.append("starts with chatter (\"Here is…\") instead of the reply")
     if re.search(r"(?im)^subject:", t):
         flags.append("included a Subject line")
-    if has_signature and re.search(r"(?im)^(best|kind|warm)?\s*regards,?$|^sincerely,?$|^thanks,?$", t.splitlines()[-1] if t.splitlines() else ""):
-        flags.append("added its own sign-off (signature is added automatically)")
+    tail = t.splitlines()[-5:]
+    if any(_SIGNOFF.match(l) for l in tail) or any(re.search(r"\[[^\]]*name[^\]]*\]", l, re.I) for l in tail):
+        flags.append("added its own sign-off or name (removed automatically)")
     words = len(t.split())
     if words > 250:
         flags.append(f"long draft ({words} words)")

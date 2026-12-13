@@ -109,7 +109,8 @@ All settings are in `.env.example`. The main ones:
 | `MAIL_FOLDERS` | INBOX,Notification,Newsletter | Folders to watch; INBOX must come first |
 | `MAIL_SENT_FOLDER` | Sent | Where your replies are found |
 | `DIGEST_TIME` / `DIGEST_DAYS` | 07:30 / mon-fri | Morning summary push; empty time turns it off |
-| `BUSINESS_CONTEXT` | | A few sentences about Datum Labs, so drafts sound right |
+| `OWNER_NAME` | | Your name: the AI writes as you, and it's the default signature |
+| `BUSINESS_CONTEXT` | | One line about Datum Labs, so summaries and drafts get it right |
 | `EMAIL_SIGNATURE` | | Added to every draft (`\n` for new lines) |
 
 ## Development

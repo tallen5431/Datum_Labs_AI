@@ -11,11 +11,11 @@
 <link rel="apple-touch-icon" href="{{ url_for('static', filename='icon.svg') }}">
 <title>{% block title %}Datum Labs AI{% endblock %}</title>
 <style>
-:root{--bg:#f5f6f8;--card:#fff;--text:#1b1f24;--muted:#667085;--line:#e4e7ec;--brand:#1f3a5f;
+:root{--navh:62px;--bg:#f5f6f8;--card:#fff;--text:#1b1f24;--muted:#667085;--line:#e4e7ec;--brand:#1f3a5f;
 --urgent:#d92d20;--high:#dc6803;--normal:#475467;--low:#98a2b3;--ok:#067647}
 @media (prefers-color-scheme:dark){:root{--bg:#0f1318;--card:#181e26;--text:#e6e9ee;--muted:#98a2b3;--line:#2a323d;--brand:#7aa7e0;--normal:#b0b8c4}}
 *{box-sizing:border-box}
-body{margin:0;font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);padding-bottom:calc(72px + env(safe-area-inset-bottom))}
+body{margin:0;font:16px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);padding-bottom:calc(var(--navh) + 10px + env(safe-area-inset-bottom))}
 a{color:inherit;text-decoration:none}
 header{position:sticky;top:0;z-index:5;background:var(--card);border-bottom:1px solid var(--line);padding:calc(10px + env(safe-area-inset-top)) 16px 10px;display:flex;align-items:center;gap:12px}
 header h1{font-size:18px;margin:0;flex:1}
@@ -48,7 +48,7 @@ textarea{min-height:220px}
 pre.body{white-space:pre-wrap;word-wrap:break-word;font-family:inherit;font-size:15px;line-height:1.5;margin:0}
 .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 ul.tasks{padding-left:20px;margin:6px 0}
-nav.bottom{position:fixed;left:0;right:0;bottom:0;background:var(--card);border-top:1px solid var(--line);display:flex;padding-bottom:env(safe-area-inset-bottom);z-index:5}
+nav.bottom{position:fixed;left:0;right:0;bottom:0;height:calc(var(--navh) + env(safe-area-inset-bottom));box-sizing:border-box;align-items:stretch;background:var(--card);border-top:1px solid var(--line);display:flex;padding-bottom:env(safe-area-inset-bottom);z-index:5}
 nav.bottom a,nav.bottom button{flex:1;text-align:center;padding:10px 0 8px;font-size:12px;color:var(--muted);background:none;border:0;font-family:inherit;cursor:pointer}
 nav.bottom .ico{display:block;font-size:22px;line-height:1.1}
 nav.bottom .on{color:var(--brand);font-weight:600}
@@ -63,6 +63,21 @@ h2{font-size:17px;margin:0 0 8px}
 .chips button{border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:999px;padding:9px 14px;font:inherit;font-size:14px;cursor:pointer;min-height:40px;text-align:left}
 .chips button:hover{border-color:var(--brand)}
 .dim{opacity:.7}
+.refresh{font-size:20px;width:44px;min-height:44px;padding:0}
+.spin{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.spin{animation:none;opacity:.5}}
+.pdot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px;vertical-align:1px}
+.pdot.urgent{background:var(--urgent)}.pdot.high{background:var(--high)}
+.meta{font-size:13px;color:var(--muted);margin-top:6px;display:flex;flex-wrap:wrap;gap:4px 12px}
+.meta .late{color:var(--urgent);font-weight:600}.meta .wait{color:var(--brand);font-weight:600}.meta .soon{color:var(--high);font-weight:600}
+.clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.group{margin:18px 4px 8px;font-size:14px;font-weight:600;color:var(--muted);display:flex;justify-content:space-between}
+details.fold>summary{cursor:pointer;list-style:none;padding:12px 14px;border:1px dashed var(--line);border-radius:14px;color:var(--muted);font-size:15px;margin-bottom:10px}
+details.fold>summary::-webkit-details-marker{display:none}
+.actionbar{position:sticky;bottom:calc(var(--navh) + env(safe-area-inset-bottom));z-index:4;display:flex;gap:8px;padding:10px;margin:0 -12px -12px;background:var(--bg);border-top:1px solid var(--line)}
+.actionbar>*{flex:1}.actionbar .btn,.actionbar select{width:100%}
+.links{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:10px;font-size:14px}
+.links button,.links a{background:none;border:0;padding:6px 0;color:var(--brand);font:inherit;cursor:pointer;min-height:36px}
 </style>
 </head>
 <body>
@@ -70,8 +85,12 @@ h2{font-size:17px;margin:0 0 8px}
   {% block back %}{% endblock %}
   <div style="flex:1;min-width:0">
     <h1>{% block heading %}Datum Labs{% endblock %}</h1>
-    <div class="sub">{% if not mail_configured %}Mail not connected — see README{% elif last_sync %}{{ 'Synced' if last_sync.ok else 'Sync failed' }} {{ last_sync.at|localtime('%a %-I:%M %p') }}{% if not last_sync.ok %} · tap Sync for details{% endif %}{% else %}Not synced yet{% endif %}</div>
+    <div class="sub">{% if not mail_configured %}Mail not connected — see README{% elif last_sync %}{{ 'Synced' if last_sync.ok else 'Sync failed' }} {{ last_sync.at|localtime('%a %-I:%M %p') }}{% if not last_sync.ok %} · tap ↻ for details{% endif %}{% else %}Not synced yet{% endif %}</div>
   </div>
+  <form method="post" action="{{ url_for('sync') }}" onsubmit="this.querySelector('button').classList.add('spin')">
+    <input type="hidden" name="next" value="{{ request.full_path }}">
+    <button class="btn small refresh" type="submit" aria-label="Check for new mail now" title="Check for new mail now">↻</button>
+  </form>
 </header>
 <main>
   {% for cat, msg in get_flashed_messages(with_categories=true) %}<div class="flash {{ cat }}">{{ msg }}</div>{% endfor %}
@@ -81,10 +100,6 @@ h2{font-size:17px;margin:0 0 8px}
   <a href="{{ url_for('today') }}" class="{{ 'on' if request.endpoint == 'today' }}"><span class="ico">☀️</span>Today</a>
   <a href="{{ url_for('inbox') }}" class="{{ 'on' if request.endpoint in ('inbox','email_view') }}"><span class="ico">✉️</span>Inbox</a>
   <a href="{{ url_for('tasks') }}" class="{{ 'on' if request.endpoint == 'tasks' }}"><span class="ico">✅</span>Tasks</a>
-  <form method="post" action="{{ url_for('sync') }}" style="flex:1;display:flex" onsubmit="this.querySelector('button').textContent='Syncing…'">
-    <input type="hidden" name="next" value="{{ request.full_path }}">
-    <button type="submit"><span class="ico">🔄</span>Sync</button>
-  </form>
 </nav>
 <script>
 // One-tap copy: any button with data-copy="<element id>" copies that element's text.

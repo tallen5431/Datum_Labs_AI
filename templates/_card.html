@@ -1,0 +1,19 @@
+{# One email in a list. Used by the inbox. #}
+{% macro mail_card(e) %}
+<a class="card row {{ 'dim' if e.priority == 'low' }}" href="{{ url_for('email_view', email_id=e.id) }}">
+  <div class="top">
+    <span class="from">{% if e.priority in ('urgent', 'high') %}<span class="pdot {{ e.priority }}" title="{{ e.priority }} priority"></span>{% endif %}{{ e.sender_name or e.sender_email }}</span>
+    <span>{{ e.received_at|localtime('%b %-d') }}</span>
+  </div>
+  <div class="subj">{{ e.subject }}</div>
+  <div class="sum clamp">{% if e.summary %}{{ e.summary }}{% elif e.triage_error %}Waiting for the AI model…{% else %}Summarizing…{% endif %}</div>
+  <div class="meta">
+    {% if e.needs_reply and e.status == 'open' %}<span class="{{ 'late' if e.received_at is overdue else 'wait' }}">⏱ waiting {{ e.received_at|waiting }}</span>{% endif %}
+    {% if e.replied_at %}<span>✓ you replied</span>{% endif %}
+    {% if e.status == 'snoozed' and e.snoozed_until %}<span class="wait">💤 back {{ e.snoozed_until|localtime('%a %-I:%M %p') }}</span>{% endif %}
+    {% if e.due_date %}<span class="soon">due {{ e.due_date }}</span>{% endif %}
+    {% if e.category %}<span>{{ e.category }}</span>{% endif %}
+    {% if e.folder and e.folder != 'INBOX' %}<span>in {{ e.folder }}</span>{% endif %}
+  </div>
+</a>
+{% endmacro %}

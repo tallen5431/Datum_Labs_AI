@@ -127,7 +127,7 @@ def test_normalize_triage_cleans_bad_values():
                           "action_items": "Call back", "due_date": "null"})
     assert t == {"summary": "", "priority": "normal", "category": "other",
                  "needs_reply": True, "action_items": ["Call back"], "due_date": None,
-                 "reply_options": []}
+                 "reply_options": [], "version": 2}
 
 
 def test_parse_json_reply_tolerates_fences():
@@ -559,3 +559,80 @@ def test_model_test_route_and_page(ctx):
         time.sleep(0.05)
     assert "Tested other:2b" in store.get_kv(ai_test.STATUS_KEY)
     assert any(r["kind"] == "test summary" for r in store.ai_log())
+
+
+# --- prompt fixes from the first real log, and the reorganized pages -------
+from assistant import PROMPT_VERSION, clean_draft
+from config import business_context, signature
+
+
+def test_clean_draft_removes_model_signoffs_and_chatter():
+    assert clean_draft("Dear Jesse,\n\nThanks.\n\nBest regards,\n[Your Name]") == "Dear Jesse,\n\nThanks."
+    assert clean_draft("Hi Chroe,\n\nSoon.\n\nBest regards,\nTJ Allen\nDatum Laboratories") == "Hi Chroe,\n\nSoon."
+    assert clean_draft("Here is a draft reply:\n\nHi Lang,\n\nThanks.\n\nBest regards,\nThomas") == "Hi Lang,\n\nThanks."
+    assert clean_draft("Hi Nora,\n\nThanks for reaching out.\n[Your Name]") == "Hi Nora,\n\nThanks for reaching out."
+    body = "Hi Wanda,\n\nThanks again for the link, it helps."
+    assert clean_draft(body) == body
+
+
+def test_draft_gets_configured_signature_once(ctx):
+    app, store, mail, llm, sent = ctx
+    app.config["SETTINGS"].signature = "Best regards,\nTJ Allen\nDatum Labs"
+    llm.draft = "Hi Jane,\n\nYes, we can.\n\nBest regards,\n[Your Name]"
+    app.config["POLLER"].sync_once()
+    eid = store.inbox()[0]["id"]
+    app.test_client().post(f"/email/{eid}/draft", data={})
+    assert store.get(eid)["draft"] == "Hi Jane,\n\nYes, we can.\n\nBest regards,\nTJ Allen\nDatum Labs"
+    assert any("sign-off" in f for f in store.ai_log()[0]["flags"])
+
+
+def test_business_context_and_signature_settings():
+    assert business_context("", "Datum Labs is a ... We serve ...") == ""
+    assert business_context("TJ Allen", "We make custom parts.") == "The owner is TJ Allen. We make custom parts."
+    assert signature("", "TJ Allen") == "Best regards,\nTJ Allen"
+    assert signature("Thanks,\\nTJ", "TJ Allen") == "Thanks,\nTJ"
+
+
+def test_open_emails_resummarized_after_prompt_change_without_new_alerts(ctx):
+    app, store, mail, llm, sent = ctx
+    poller = app.config["POLLER"]
+    poller.sync_once()
+    eid = store.inbox()[0]["id"]
+    store._exec("UPDATE emails SET triage_version=1, summary='old summary', reminded=1 WHERE id=?", (eid,))
+    done_id = store.add_email(parse_message("9", raw_email("Finished", mid="<f@x>")))
+    store.set_triage(done_id, {"summary": "old", "version": 1}); store.set_status(done_id, "done")
+    sent.clear()
+    llm.triage["summary"] = "New and better summary"
+    poller.sync_once()
+    assert store.get(eid)["summary"] == "New and better summary"
+    assert store.get(eid)["triage_version"] == PROMPT_VERSION
+    assert store.get(done_id)["summary"] == "old"           # done emails are left alone
+    assert sent == []                                       # no repeat alerts
+
+
+def test_cold_outreach_kept_out_of_needs_you_and_folded_in_all(ctx):
+    app, store, mail, llm, sent = ctx
+    mail.raws = [raw_email(), raw_email("We sell cables", mid="<pitch@x>")]
+    answers = iter([dict(llm.triage), {"summary": "Cable vendor pitch.", "priority": "low",
+                    "category": "cold outreach", "needs_reply": False, "action_items": []}])
+    llm.chat_json = lambda m: next(answers)
+    app.config["POLLER"].sync_once()
+    c = app.test_client()
+    needs = c.get("/inbox").get_data(as_text=True)
+    assert "Need a quote" in needs and "We sell cables" not in needs
+    every = c.get("/inbox?view=all").get_data(as_text=True)
+    assert "Waiting for your reply" in every and "cold outreach and newsletters · 1" in every
+    assert every.index("Need a quote") < every.index("We sell cables")
+
+
+def test_layout_nav_header_and_email_page(ctx):
+    app, store, mail, llm, sent = ctx
+    app.config["POLLER"].sync_once()
+    c = app.test_client()
+    today = c.get("/").get_data(as_text=True)
+    assert 'aria-label="Check for new mail now"' in today          # refresh lives in the header
+    assert today.count('<nav class="bottom">') == 1 and "Sync</button>" not in today
+    page = c.get(f"/email/{store.inbox()[0]['id']}").get_data(as_text=True)
+    order = [page.index(x) for x in ('id="summary-text"', 'id="draft"', "Original email", 'class="actionbar"')]
+    assert order == sorted(order)
+    assert "Snooze…" in page and "✓ Done" in page

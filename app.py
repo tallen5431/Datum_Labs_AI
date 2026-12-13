@@ -104,8 +104,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         else:
             rows = store.inbox("open")
             if view == "attention":
-                rows = [r for r in rows if r.get("needs_reply")
-                        or r.get("priority") in ("urgent", "high") or not r.get("summary")]
+                rows = [r for r in rows if not r.get("summary") or (
+                    r.get("priority") != "low" and r.get("category") != "cold outreach"
+                    and (r.get("needs_reply") or r.get("priority") in ("urgent", "high")))]
         return render_template("inbox.html", rows=rows, view=view,
                                snoozed_count=len(store.inbox("snoozed")))
 
@@ -162,6 +163,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
     def snooze(email_id: int):
         store.get(email_id) or abort(404)
         until = snooze_until(request.form.get("until", "tomorrow"))
+        if not request.form.get("until"):
+            return redirect(url_for("email_view", email_id=email_id))
         store.snooze(email_id, until)
         flash(f"Snoozed until {until.strftime('%a %-I:%M %p')}.", "ok")
         return redirect(url_for("inbox"))

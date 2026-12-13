@@ -12,7 +12,7 @@ import threading
 from typing import Optional
 
 import notify
-from assistant import triage
+from assistant import PROMPT_VERSION, triage
 from config import Settings, logger
 from mail import MailClient
 from ollama_client import OllamaClient
@@ -84,7 +84,7 @@ class Poller:
 
     def triage_pending(self) -> int:
         done = 0
-        for row in self.store.untriaged():
+        for row in self.store.untriaged(version=PROMPT_VERSION):
             try:
                 result = triage(self.llm, row, self.settings.business_context, record=self.record)
             except Exception as exc:
