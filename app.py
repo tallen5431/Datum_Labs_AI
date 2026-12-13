@@ -16,6 +16,7 @@ import os
 from flask import (Flask, Response, abort, flash, redirect, render_template, request,
                    url_for)
 
+import ai_test
 from ai_report import format_report, summary_line
 from assistant import DEFAULT_REPLY_OPTIONS, draft_reply, triage
 from config import Settings, load_settings, logger
@@ -190,9 +191,26 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         limit = min(max(request.args.get("n", 10, type=int), 1), 100)
         rows = store.ai_log(limit)
         include_email = request.args.get("email", "1") != "0"
+        running = ai_test.is_running()
+        models = llm.list_models() if not running else []
+        if settings.ollama_model not in models:
+            models.insert(0, settings.ollama_model)
         return render_template("ai_log.html", rows=rows, limit=limit, include_email=include_email,
                                summary=summary_line(rows),
-                               report=format_report(rows, include_email=include_email))
+                               report=format_report(rows, include_email=include_email),
+                               running=running, test_status=store.get_kv(ai_test.STATUS_KEY),
+                               models=models, current_model=settings.ollama_model)
+
+    @app.post("/ai-log/test")
+    def ai_log_test():
+        model = request.form.get("model") or settings.ollama_model
+        count = min(max(request.form.get("count", 5, type=int), 1), 20)
+        client = llm if model == settings.ollama_model else llm.with_model(model)
+        if ai_test.start_in_background(store, client, settings, record, count=count):
+            store.set_kv(ai_test.STATUS_KEY, f"Starting {model}…")
+        else:
+            flash("A test is already running.", "error")
+        return redirect(url_for("ai_log_page", n=max(10, count * 2)))
 
     @app.get("/ai-log.txt")
     def ai_log_text():

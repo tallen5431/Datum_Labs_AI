@@ -72,13 +72,23 @@ every summary and draft the model writes:
 **Copy for Claude** copies all of that as a plain-text report you can paste into a chat. Turn
 "Email text" off if you'd rather not include the emails themselves.
 
+**Run test** at the top of the page summarizes your most recent emails again, and drafts replies
+for those that need one, so there's something to review straight away. You can pick any model
+installed on your Ollama server to compare it with the one you use. Test results only go into the
+log. Your emails, summaries and drafts are not changed.
+
 From a terminal, the same report is available with:
 
 ```bash
 .venv/bin/python ai_report.py 10
 ```
 
-Add `--no-email` to leave out the email text.
+Add `--no-email` to leave out the email text. To run a test first, add `--test`, optionally with
+another model:
+
+```bash
+.venv/bin/python ai_report.py --test 5 --model gemma4:e4b
+```
 
 ## How it behaves when things are down
 

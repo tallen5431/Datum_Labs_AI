@@ -34,6 +34,18 @@ class OllamaClient:
         except requests.RequestException:
             return False
 
+    def list_models(self) -> List[str]:
+        """Names of the models installed on the Ollama server; [] if it can't be reached."""
+        try:
+            r = _SESSION.get(self.base_url + "/api/tags", timeout=(3, 5), proxies=_NO_PROXY)
+            r.raise_for_status()
+            return sorted(m["name"] for m in r.json().get("models", []) if m.get("name"))
+        except (requests.RequestException, ValueError, KeyError, TypeError):
+            return []
+
+    def with_model(self, model: str) -> "OllamaClient":
+        return OllamaClient(self.base_url, model, self.timeout)
+
     def chat(self, messages: List[Dict[str, str]], json_mode: bool = False,
              temperature: float = 0.2, stats: Dict[str, Any] | None = None) -> str:
         """Reply text. Pass a dict as `stats` to get Ollama's token counts and timings."""

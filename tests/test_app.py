@@ -34,6 +34,16 @@ def raw_email(subject="Need a quote", body="Can you quote 3 units by Friday?",
 
 
 class FakeLLM:
+    model = "fake:1b"
+
+    def list_models(self):
+        return ["fake:1b", "other:2b"]
+
+    def with_model(self, model):
+        other = FakeLLM(dict(self.triage), self.draft)
+        other.model = model
+        return other
+
     def __init__(self, triage=None, draft="Thanks Jane, happy to help."):
         self.triage = triage or {"summary": "Jane wants a quote for 3 units by Friday.",
                                  "priority": "high", "category": "quote/sales",
@@ -48,7 +58,7 @@ class FakeLLM:
 
     def chat(self, messages, json_mode=False, stats=None, **kw):
         if stats is not None:
-            stats.update(model="fake:1b", tokens_in=120, tokens_out=40, tok_per_s=50.0)
+            stats.update(model=self.model, tokens_in=120, tokens_out=40, tok_per_s=50.0)
         if json_mode:
             return json.dumps(self.chat_json(messages))
         return self.draft
@@ -514,3 +524,38 @@ def test_ai_log_is_trimmed(tmp_path):
     for i in range(store_mod.AI_LOG_KEEP + 5):
         st.log_ai("triage", {"id": 1, "subject": "s"}, {}, 0.1)
     assert len(st.ai_log(1000)) == store_mod.AI_LOG_KEEP
+
+
+def test_model_test_run_logs_without_changing_emails(ctx):
+    import ai_test
+    app, store, mail, llm, sent = ctx
+    mail.raws = [raw_email(), raw_email("FYI", mid="<fyi@x>")]
+    app.config["POLLER"].sync_once()
+    before = {e["id"]: (e["summary"], e["draft"]) for e in store.inbox()}
+    n_before = len(store.ai_log())
+    llm.triage["summary"] = "A different summary from the test"
+    record = lambda **kw: store.log_ai(model="x", **kw)
+    msg = ai_test.run_test(store, llm.with_model("other:2b"), app.config["SETTINGS"], record, count=5)
+    assert "Tested other:2b on 2 emails" in msg
+    rows = store.ai_log(50)[: len(store.ai_log(50)) - n_before]
+    assert sorted(r["kind"] for r in rows) == ["test draft", "test draft", "test summary", "test summary"]
+    assert {r["model"] for r in rows} == {"other:2b"}
+    assert {e["id"]: (e["summary"], e["draft"]) for e in store.inbox()} == before  # untouched
+    report = format_report(store.ai_log(50))
+    assert "Model: fake:1b" in report and "Model: other:2b" in report   # one line per model
+
+
+def test_model_test_route_and_page(ctx):
+    import time, ai_test
+    app, store, mail, llm, sent = ctx
+    app.config["POLLER"].sync_once()
+    c = app.test_client()
+    page = c.get("/ai-log").get_data(as_text=True)
+    assert "Run test" in page and 'value="other:2b"' in page and "(in use)" in page
+    c.post("/ai-log/test", data={"model": "other:2b", "count": "3"})
+    for _ in range(50):
+        if not ai_test.is_running():
+            break
+        time.sleep(0.05)
+    assert "Tested other:2b" in store.get_kv(ai_test.STATUS_KEY)
+    assert any(r["kind"] == "test summary" for r in store.ai_log())
