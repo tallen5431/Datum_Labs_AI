@@ -5,7 +5,7 @@ import pytest
 
 import notify
 from app import create_app
-from assistant import normalize_triage
+from assistant import PROMPT_VERSION, normalize_triage
 from config import MailSettings, Settings
 from mail import build_reply, extract_body, parse_message
 from ollama_client import parse_json_reply
@@ -127,7 +127,7 @@ def test_normalize_triage_cleans_bad_values():
                           "action_items": "Call back", "due_date": "null"})
     assert t == {"summary": "", "priority": "normal", "category": "other",
                  "needs_reply": True, "action_items": ["Call back"], "due_date": None,
-                 "reply_options": [], "version": 2}
+                 "reply_options": [], "version": PROMPT_VERSION}
 
 
 def test_parse_json_reply_tolerates_fences():
@@ -153,7 +153,7 @@ def test_low_priority_not_notified(ctx):
     llm.triage["priority"] = "low"
     llm.triage["needs_reply"] = False
     app.config["POLLER"].sync_once()
-    assert sent == []
+    assert [a for a in sent if "Good morning" not in a[1]] == []   # the digest may be due today
 
 
 def test_model_down_keeps_email_for_later(ctx):
@@ -354,9 +354,9 @@ def test_snooze_times():
 def test_digest_once_per_weekday_morning(ctx):
     app, store, mail, llm, sent = ctx
     poller = app.config["POLLER"]
-    poller.sync_once()
-    sent.clear()
     local = lambda y, mo, d, h, mi: dt.datetime(y, mo, d, h, mi).astimezone()
+    poller.sync_once(local(2026, 12, 13, 6, 0))     # a Sunday, so the sync itself sends no digest
+    sent.clear()
     assert not poller.maybe_send_digest(local(2026, 12, 14, 7, 0))    # Monday, too early
     assert poller.maybe_send_digest(local(2026, 12, 14, 7, 35))       # Monday 7:35
     assert not poller.maybe_send_digest(local(2026, 12, 14, 9, 0))    # already sent today
@@ -636,3 +636,82 @@ def test_layout_nav_header_and_email_page(ctx):
     order = [page.index(x) for x in ('id="summary-text"', 'id="draft"', "Original email", 'class="actionbar"')]
     assert order == sorted(order)
     assert "Snooze…" in page and "✓ Done" in page
+
+
+# --- Guardrails from the second model log ---
+from assistant import apply_rules, clean_draft, draft_flags, guard_facts
+
+
+def test_guard_facts_replaces_made_up_prices_and_timescales():
+    draft = ("We estimate around 4-6 weeks. A rough estimate of $2,500 for the prototype "
+             "and $1,500 each for copies. Production starts from 10 days.")
+    text, flags = guard_facts(draft, "Production starts from 10 days.", "")
+    assert "$2,500" not in text and "$1,500" not in text and "4-6 weeks" not in text
+    assert "[price] for the prototype" in text and "[timeline]" in text
+    assert "10 days" in text           # it was in the email
+    assert len(flags) == 3
+
+
+def test_guard_facts_keeps_figures_the_owner_gave():
+    text, flags = guard_facts("Quote is $450, ready in two weeks.", "email body",
+                              "quote $450, ready in two weeks")
+    assert text == "Quote is $450, ready in two weeks." and flags == []
+
+
+def test_draft_flags_attachment_and_invented_progress():
+    flags = draft_flags("Please find it attached. We're moving forward with production.", True, "no files")
+    assert any("attached" in f for f in flags)
+    assert any("progress" in f for f in flags)
+
+
+def test_clean_draft_drops_trailing_company_line():
+    out = clean_draft("Hi Cory,\n\nLooking forward to hearing back from you.\n\n Datum Labs",
+                      "Best regards,\nTJ Allen\nDatum Labs")
+    assert out.endswith("hearing back from you.")
+
+
+def test_opt_out_from_stranger_is_cold_outreach():
+    model = {"summary": "x", "priority": "high", "category": "quote/sales", "needs_reply": True,
+             "action_items": ["a"], "reply_options": ["b"]}
+    body = "Would that be useful? This is a commercial follow-up. To stop receiving these emails, reply unsubscribe."
+    forced = apply_rules(model, {"body": body, "known_contact": False})
+    assert forced["category"] == "cold outreach" and forced["priority"] == "low"
+    assert not forced["needs_reply"] and forced["reply_options"] == []
+    # Someone you have written to keeps the model's judgement, and so does "unknown history".
+    assert apply_rules(model, {"body": body, "known_contact": True})["priority"] == "high"
+    assert apply_rules(model, {"body": body, "known_contact": None})["priority"] == "high"
+
+
+def test_chinese_and_fullwidth_reply_prefixes():
+    assert norm_subject("回复：Setpoint — PCB assembly") == "setpoint — pcb assembly"
+    assert norm_subject("答复: Re：Quote") == "quote"
+
+
+def test_contacts_from_sent_folder_give_history(ctx):
+    app, store, mail, llm, sent = ctx
+    poller = app.config["POLLER"]
+    poller.sync_once()
+    eid = store.inbox()[0]["id"]
+    assert store.get(eid)["known_contact"] is None          # Sent folder not seen yet
+    mail.sent = [parse_sent_headers(sent_raw(subject="Other", to="someone@else.com", in_reply_to=""))]
+    poller.sync_once()
+    assert store.get(eid)["known_contact"] is False
+    mail.sent.append(parse_sent_headers(sent_raw(subject="Unrelated", to="jane@client.com", in_reply_to="")))
+    poller.sync_once()
+    assert store.get(eid)["known_contact"] is True
+
+
+def test_follow_up_in_same_thread_closes_older_one(ctx):
+    app, store, mail, llm, sent = ctx
+    poller = app.config["POLLER"]
+    mail.raws = [raw_email(subject="replacement part", mid="<a@x>", date=ago(days=5)),
+                 raw_email(subject="Re: replacement part", mid="<b@x>", date=ago(days=1)),
+                 raw_email(subject="Different thing", mid="<c@x>", date=ago(days=3))]
+    poller.sync_once()
+    open_ids = {r["message_id"] for r in store.inbox()}
+    assert open_ids == {"<b@x>", "<c@x>"}
+    old = [r for r in store.inbox("done") if r["message_id"] == "<a@x>"][0]
+    # Reopened by hand: stays open.
+    store.set_status(old["id"], "open")
+    poller.sync_once()
+    assert store.get(old["id"])["status"] == "open"

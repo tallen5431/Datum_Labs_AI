@@ -66,10 +66,13 @@ class Poller:
                             return {"ok": False, "fetched": 0, "triaged": 0, "message": str(exc)}
                         problems.append(f"{folder}: {exc}")
                 try:
-                    self.store.mark_replied_from_sent(self.mail.fetch_sent())
+                    sent = self.mail.fetch_sent()
+                    self.store.add_contacts(sent)
+                    self.store.mark_replied_from_sent(sent)
                 except Exception as exc:
                     logger.warning("Could not read the Sent folder: %s", exc)
                     problems.append(f"Sent: {exc}")
+            self.store.supersede_threads()
             self.store.wake_snoozed(now)
             triaged = self.triage_pending()
             self.remind_overdue()

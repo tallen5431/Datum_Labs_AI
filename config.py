@@ -96,6 +96,7 @@ class Settings:
     db_path: str = "datum.db"
     ollama_host: str = "http://127.0.0.1:11434"
     ollama_model: str = "llama3.1:8b"
+    draft_model: str = ""             # optional: a different model just for drafting replies
     poll_minutes: int = 5
     ntfy_url: str = ""          # e.g. https://ntfy.sh/datum-labs-<random>
     ntfy_token: str = ""
@@ -139,6 +140,7 @@ def load_settings() -> Settings:
         db_path=os.getenv("DATUM_DB", "datum.db"),
         ollama_host=base,
         ollama_model=os.getenv("OLLAMA_MODEL", "llama3.1:8b"),
+        draft_model=os.getenv("DRAFT_MODEL", "").strip(),
         poll_minutes=max(1, _int("POLL_MINUTES", 5)),
         ntfy_url=os.getenv("NTFY_URL", "").strip(),
         ntfy_token=os.getenv("NTFY_TOKEN", "").strip(),

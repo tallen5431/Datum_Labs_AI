@@ -90,6 +90,19 @@ another model:
 .venv/bin/python ai_report.py --test 5 --model gemma4:e4b
 ```
 
+### Guardrails on the model
+
+Some rules are enforced in code, because a small model can't be relied on to follow them:
+
+- **No made-up figures in drafts.** A price or timescale that appears in neither the email nor
+  your instructions is replaced with `[price]` or `[timeline]`, and the AI log flags it. Claims of an
+  attachment, or of work already done, are flagged too.
+- **Sales pitches stay out of the way.** Unsubscribe or "commercial follow-up" wording from someone
+  you have never emailed (judged from your Sent folder) is always low-priority cold outreach.
+- **One item per conversation.** When someone writes again on the same subject, their older open
+  message is closed; the newest one carries the thread. Reopen it by hand and it stays open.
+- `DRAFT_MODEL` in `.env` lets drafts use a different model from summaries.
+
 ## How it behaves when things are down
 
 - **Desktop or Ollama asleep:** new mail is still stored and shows "Waiting for the AI model…".

@@ -28,7 +28,8 @@ def run_test(store: Store, client, settings: Settings, record: Callable, count: 
     if not _lock.acquire(blocking=False):
         return "A test is already running."
     try:
-        rows = store._rows("SELECT * FROM emails ORDER BY received_at DESC LIMIT ?", (count,))
+        rows = [store.with_history(r) for r in
+                store._rows("SELECT * FROM emails ORDER BY received_at DESC LIMIT ?", (count,))]
         if not rows:
             store.set_kv(STATUS_KEY, "No emails to test with yet.")
             return "No emails to test with yet."

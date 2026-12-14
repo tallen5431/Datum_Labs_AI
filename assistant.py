@@ -15,7 +15,7 @@ CATEGORIES = ("client", "quote/sales", "project", "billing", "vendor", "cold out
 
 # Bump when the prompts change: open emails summarized by an older version are
 # summarized again in the background so they pick up the improvement.
-PROMPT_VERSION = 2
+PROMPT_VERSION = 3
 
 TRIAGE_PROMPT = """You sort email for the owner of Datum Labs, a small business.
 {context}
@@ -31,6 +31,10 @@ Reply with ONLY a JSON object with these keys:
       low = cold outreach (someone selling us a service we did not ask for), newsletters,
             marketing and automated notices.
   "category": one of {categories}. "cold outreach" = an unsolicited sales pitch to us.
+      Signs of cold outreach: they offer their own services or products; they mention
+      unsubscribing or call it a "commercial follow-up"; a vendor following up on their own
+      earlier pitch. A subject starting with Re: or 回复 does not mean we wrote to them: use
+      the History line, which says whether we have ever emailed this sender.
   "needs_reply": true only if a customer, prospective customer, supplier we use or partner
       expects an answer. Cold outreach, newsletters and automated mail: false.
   "action_items": short tasks for us naming the person, e.g. "Send Wanda a quote for 4 center
@@ -47,8 +51,12 @@ DRAFT_PROMPT = """You write email replies as the owner of Datum Labs.
 You are replying TO the sender of the email below. Datum Labs is "we"; the sender is the
 other party. Never describe the sender's company or product as ours, or ours as theirs.
 Follow the owner's instructions for what to say. Be concise, warm and professional.
-Never invent facts: do not state prices, dates, progress on work, or commitments that are
-not in the email or the instructions. Put a short [placeholder] instead, e.g. [ready date].
+Never invent facts. Unless the owner's instructions give them, do not write:
+- prices, costs or amounts: write [price]
+- lead times, dates or how long anything takes: write [timeline]
+- that anything is attached or enclosed (nothing is attached)
+- that work has started, been checked, or made progress: write [status]
+Put a short [placeholder] like these wherever a fact is needed.
 Return only the body: start with a greeting using their first name and end with your last
 sentence. No subject line, no sign-off, no name; the signature is added automatically."""
 
@@ -58,9 +66,27 @@ def _context(business_context: str) -> str:
 
 
 def _email_text(e: Dict[str, Any]) -> str:
+    history = ""
+    if e.get("known_contact") is not None:
+        history = ("History: we have emailed this sender before.\n" if e["known_contact"]
+                   else "History: we have never emailed this sender.\n")
     return (f"From: {e.get('sender_name')} <{e.get('sender_email')}>\n"
-            f"Date: {e.get('received_at')}\nSubject: {e.get('subject')}\n\n"
+            f"Date: {e.get('received_at')}\nSubject: {e.get('subject')}\n{history}\n"
             f"{(e.get('body') or '')[:8000]}")
+
+
+_OPT_OUT = re.compile(r"(?i)unsubscribe|opt[ -]?out|commercial (follow[ -]?up|message|email)|"
+                      r"to stop receiving|remove you from (our|this) list")
+
+
+def apply_rules(result: Dict[str, Any], e: Dict[str, Any]) -> Dict[str, Any]:
+    """Hard rules the model can't overrule. Opt-out wording from someone we have never
+    written to is a sales pitch, however it is phrased."""
+    if e.get("known_contact") is False and _OPT_OUT.search(e.get("body") or ""):
+        result = {**result, "category": "cold outreach", "priority": "low",
+                  "needs_reply": False, "reply_options": [], "action_items": [],
+                  "rule": "opt-out wording from a sender we have never emailed"}
+    return result
 
 
 Recorder = Optional[Callable[..., Any]]
@@ -78,15 +104,19 @@ def triage(client: OllamaClient, email_row: Dict[str, Any], business_context: st
     raw = ""
     try:
         raw = client.chat(messages, json_mode=True, stats=stats)
-        result = normalize_triage(parse_json_reply(raw))
+        model_result = normalize_triage(parse_json_reply(raw))
+        result = apply_rules(model_result, email_row)
     except Exception as exc:
         if record:
             record(kind=kind, email=email_row, stats=stats, raw=raw, error=str(exc),
                    seconds=time.monotonic() - start, flags=["model call or JSON failed"])
         raise
     if record:
+        flags = triage_flags(raw, model_result)
+        if result.get("rule"):
+            flags.append(f"overruled the model: {result['rule']} → cold outreach")
         record(kind=kind, email=email_row, stats=stats, raw=raw, parsed=result,
-               seconds=time.monotonic() - start, flags=triage_flags(raw, result))
+               seconds=time.monotonic() - start, flags=flags)
     return result
 
 
@@ -164,12 +194,14 @@ def draft_reply(client: OllamaClient, email_row: Dict[str, Any], instructions: s
             record(kind="draft", email=email_row, stats=stats, instructions=instructions,
                    error=str(exc), seconds=time.monotonic() - start, flags=["model call failed"])
         raise
-    body = clean_draft(raw)
+    body = clean_draft(raw, signature)
+    body, fixes = guard_facts(body, _email_text(email_row), instructions)
     if signature:
         body = body.rstrip() + "\n\n" + signature.strip()
     if record:
         record(kind="draft", email=email_row, stats=stats, instructions=instructions, raw=raw,
-               seconds=time.monotonic() - start, flags=draft_flags(raw, bool(signature)))
+               seconds=time.monotonic() - start,
+               flags=draft_flags(raw, bool(signature), _email_text(email_row) + instructions) + fixes)
     return body
 
 
@@ -178,11 +210,20 @@ _SIGNOFF = re.compile(r"(?i)^\s*(best( regards| wishes)?|kind regards|warm regar
                       r"thanks( again)?|thank you|many thanks|cheers|all the best)\s*[,.!]?\s*$")
 
 
-def clean_draft(text: str) -> str:
+def clean_draft(text: str, signature: str = "") -> str:
     """Drop a leading 'Here is a draft:' line and the model's own sign-off and name,
     so every draft ends the same way: with the configured signature."""
     t = _CHATTER.sub("", text.strip(), count=1).strip()
     lines = t.splitlines()
+    # A bare name or company line at the end ("Datum Labs", "TJ Allen"), with or without
+    # a sign-off phrase before it.
+    names = {l.strip().lower() for l in signature.splitlines() if l.strip()}
+    def is_name_line(line: str) -> bool:
+        l = line.strip().lower()
+        return bool(l) and len(l.split()) <= 5 and not l.endswith((".", "?", "!")) and (
+            l in names or "datum lab" in l)
+    while lines and (not lines[-1].strip() or is_name_line(lines[-1])):
+        lines.pop()
     for i in range(len(lines) - 1, max(len(lines) - 6, -1), -1):
         if _SIGNOFF.match(lines[i]):
             lines = lines[:i]
@@ -193,7 +234,45 @@ def clean_draft(text: str) -> str:
     return "\n".join(lines).strip()
 
 
-def draft_flags(text: str, has_signature: bool) -> List[str]:
+_NUM_WORD = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|a few|a couple of|several)"
+_DURATION = re.compile(rf"(?i)\b{_NUM_WORD}(?:\s*(?:-|–|to)\s*{_NUM_WORD})?\s+(?:business\s+|working\s+)?"
+                       r"(?:days?|weeks?|months?|hours?)\b")
+_MONEY = re.compile(r"(?i)(?:US\s?)?\$\s?\d[\d,]*(?:\.\d+)?(?:[kK]\b)?|\b\d[\d,]*(?:\.\d+)?\s?(?:USD|dollars)\b")
+
+
+def _digits(text: str) -> str:
+    return re.sub(r"[,\s]", "", text)
+
+
+def guard_facts(draft: str, source: str, instructions: str = "") -> tuple:
+    """Replace prices and timescales the model made up with [price] / [timeline].
+
+    A figure is kept only if it appears in the email or in the owner's instructions.
+    Returns (text, flags)."""
+    known = _digits((source + " " + (instructions or "")).lower())
+    known_words = (source + " " + (instructions or "")).lower()
+    flags: List[str] = []
+
+    def money(m):
+        amount = re.sub(r"[^\d.]", "", m.group(0))
+        if amount and amount in known:
+            return m.group(0)
+        flags.append(f"made-up price {m.group(0).strip()!r} replaced with [price]")
+        return "[price]"
+
+    def duration(m):
+        phrase = m.group(0).lower().replace("–", "-")
+        if phrase in known_words.replace("–", "-") or _digits(phrase) in known:
+            return m.group(0)
+        flags.append(f"made-up timescale {m.group(0)!r} replaced with [timeline]")
+        return "[timeline]"
+
+    text = _MONEY.sub(money, draft)
+    text = _DURATION.sub(duration, text)
+    return text, flags
+
+
+def draft_flags(text: str, has_signature: bool, source: str = "") -> List[str]:
     flags = []
     t = text.strip()
     if not t:
@@ -208,6 +287,11 @@ def draft_flags(text: str, has_signature: bool) -> List[str]:
     words = len(t.split())
     if words > 250:
         flags.append(f"long draft ({words} words)")
+    if re.search(r"(?i)\b(attached|attachment|enclosed)\b", t) and not re.search(r"(?i)attach", source):
+        flags.append("says something is attached, but nothing is")
+    if re.search(r"(?i)\b(I've|I have|we've|we have) (checked|started|begun|finished|completed|been working)|"
+                 r"\bmoving forward with\b|\bmade (good )?progress\b", t):
+        flags.append("claims work or progress the model can't know about")
     if "[" in t and "]" in t:
         flags.append("info: contains [placeholders] to fill in")
     return flags

@@ -43,6 +43,7 @@ CREATE TABLE IF NOT EXISTS sync_log (
     message   TEXT
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS contacts (email TEXT PRIMARY KEY, last_sent TEXT);
 CREATE TABLE IF NOT EXISTS ai_log (
     id           INTEGER PRIMARY KEY,
     at           TEXT DEFAULT (datetime('now')),
@@ -74,6 +75,7 @@ MIGRATIONS = {
     "snoozed_until": "TEXT",          # ISO 8601 UTC
     "replied_at": "TEXT",             # ISO 8601 UTC, from the Sent folder
     "triage_version": "INTEGER DEFAULT 1",   # assistant.PROMPT_VERSION that wrote the summary
+    "superseded_by": "INTEGER",       # id of a newer email in the same conversation
 }
 
 PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
@@ -88,7 +90,7 @@ def norm_subject(subject: str) -> str:
     """'RE: Fwd: Need a quote ' -> 'need a quote'."""
     s = (subject or "").strip().lower()
     while True:
-        new = re.sub(r"^(re|fw|fwd|aw)\s*(\[\d+\])?\s*:\s*", "", s)
+        new = re.sub(r"^(re|fw|fwd|aw|sv|vs|回复|答复|回覆|转发|轉寄)\s*(\[\d+\])?\s*[:：]\s*", "", s)
         if new == s:
             return s
         s = new
@@ -213,16 +215,54 @@ class Store:
                     break
         return closed
 
+    # --- who you have written to (from the Sent folder) ---
+    def add_contacts(self, sent: Iterable[Dict[str, Any]]) -> None:
+        for s in sent:
+            for addr in s.get("to") or ():
+                if addr:
+                    self._exec("""INSERT INTO contacts (email, last_sent) VALUES (?, ?)
+                                  ON CONFLICT(email) DO UPDATE SET last_sent=MAX(last_sent, excluded.last_sent)""",
+                               (addr.lower(), s.get("date") or ""))
+
+    def with_history(self, row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        """Add known_contact: True/False once the Sent folder has been read, else None."""
+        if row is None:
+            return None
+        if not self._rows("SELECT 1 FROM contacts LIMIT 1"):
+            return {**row, "known_contact": None}
+        known = self._rows("SELECT 1 FROM contacts WHERE email=?", ((row.get("sender_email") or "").lower(),))
+        return {**row, "known_contact": bool(known)}
+
+    def supersede_threads(self) -> int:
+        """One item per conversation: when someone writes again on the same subject,
+        close their older open messages (the newest one carries the whole thread).
+        Each email is closed this way once, so reopening it sticks."""
+        rows = self._rows("""SELECT id, subject, sender_email, received_at FROM emails
+                             WHERE status != 'done' ORDER BY received_at DESC""")
+        newest: Dict[tuple, int] = {}
+        closed = 0
+        for r in rows:
+            key = ((r["sender_email"] or "").lower(), norm_subject(r["subject"]))
+            if not key[1]:
+                continue
+            if key in newest:
+                cur = self._exec("""UPDATE emails SET status='done', snoozed_until=NULL, superseded_by=?
+                                    WHERE id=? AND superseded_by IS NULL""", (newest[key], r["id"]))
+                closed += cur.rowcount
+            else:
+                newest[key] = r["id"]
+        return closed
+
     def get(self, email_id: int) -> Optional[Dict[str, Any]]:
         rows = self._rows("SELECT * FROM emails WHERE id=?", (email_id,))
-        return rows[0] if rows else None
+        return self.with_history(rows[0]) if rows else None
 
     def untriaged(self, limit: int = 20, version: int = 1) -> List[Dict[str, Any]]:
         """Never-summarized emails first, then open ones summarized by older prompts."""
-        return self._rows(
+        return [self.with_history(r) for r in self._rows(
             """SELECT * FROM emails WHERE summary IS NULL
                OR (status != 'done' AND COALESCE(triage_version, 1) < ?)
-               ORDER BY summary IS NOT NULL, received_at DESC LIMIT ?""", (version, limit))
+               ORDER BY summary IS NOT NULL, received_at DESC LIMIT ?""", (version, limit))]
 
     def inbox(self, status: str = "open", limit: int = 200) -> List[Dict[str, Any]]:
         order = "snoozed_until" if status == "snoozed" else "received_at DESC"

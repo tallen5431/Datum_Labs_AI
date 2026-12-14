@@ -120,7 +120,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
     def make_draft(email_id: int):
         row = store.get(email_id) or abort(404)
         try:
-            text = draft_reply(llm, row, request.form.get("instructions", ""),
+            drafter = llm.with_model(settings.draft_model) if settings.draft_model else llm
+            text = draft_reply(drafter, row, request.form.get("instructions", ""),
                                settings.business_context, settings.signature, record=record)
             store.set_draft(email_id, text)
         except Exception as exc:
