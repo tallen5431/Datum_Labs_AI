@@ -115,7 +115,8 @@ def triage(client: OllamaClient, email_row: Dict[str, Any], business_context: st
         raise
     if record:
         flags = triage_flags(raw, model_result)
-        if result.get("rule"):
+        if result.get("rule") and (model_result.get("needs_reply") or model_result.get("priority") != "low"
+                                   or model_result.get("category") != "cold outreach"):
             flags.append(f"overruled the model: {result['rule']} → cold outreach")
         record(kind=kind, email=email_row, stats=stats, raw=raw, parsed=result,
                seconds=time.monotonic() - start, flags=flags)

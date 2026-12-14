@@ -722,3 +722,15 @@ def test_draft_flags_name_only_ending_and_more_invented_progress():
     assert any("sign-off" in f for f in flags)
     assert any("progress" in f for f in flags)
     assert not any("sign-off" in f for f in draft_flags("Hi Jo,\n\nThanks for the photos.", True))
+
+
+def test_rule_flag_only_when_the_model_actually_disagreed(tmp_path):
+    from assistant import triage
+    body = "A commercial follow-up. To stop receiving these emails, reply unsubscribe."
+    row = {"id": 1, "subject": "x", "sender_email": "k@x.com", "body": body, "known_contact": False}
+    for model_says, expect_flag in (({"priority": "low", "category": "cold outreach", "needs_reply": False}, False),
+                                    ({"priority": "high", "category": "quote/sales", "needs_reply": True}, True)):
+        llm = FakeLLM(); llm.triage.update(model_says); logged = []
+        out = triage(llm, row, "", record=lambda **k: logged.append(k))
+        assert out["category"] == "cold outreach"
+        assert any("overruled" in f for f in logged[0]["flags"]) == expect_flag
