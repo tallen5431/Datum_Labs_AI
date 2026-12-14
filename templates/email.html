@@ -24,6 +24,20 @@
   <div id="summary-text" style="font-size:17px">{{ e.summary or 'Not summarized yet.' }}</div>
   {% if e.triage_error and not e.summary %}<div class="muted" style="font-size:14px;margin-top:4px">{{ e.triage_error }}</div>{% endif %}
   {% if e.action_items %}<ul class="tasks" style="margin-top:10px">{% for t in e.action_items %}<li>{{ t }}</li>{% endfor %}</ul>{% endif %}
+  {% if e.specs %}<ul class="specs" style="margin-top:8px">{% for x in e.specs %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+  <div class="jobchip">
+    {% if job %}
+    <span>🧰 <a class="j" href="{{ url_for('job_view', job_id=job.id) }}">{{ job.title }}</a> · {{ job.stage|stagelabel }}</span>
+    {% endif %}
+    <form method="post" action="{{ url_for('email_job', email_id=e.id) }}" class="jobpick">
+      <select name="job" aria-label="Job" onchange="this.form.submit()">
+        <option value="">{{ 'Move to…' if job else ('Not a job' if e.job_id == -1 else 'Add to a job…') }}</option>
+        <option value="new">＋ New job from this email</option>
+        {% for j in other_jobs %}<option value="{{ j.id }}">{{ j.title }} ({{ (j.customer_name or j.customer_email)|who }})</option>{% endfor %}
+        {% if e.job_id != -1 %}<option value="none">Not a job</option>{% endif %}
+      </select>
+    </form>
+  </div>
   <div class="links">
     <button type="button" data-copy="summary-text">Copy summary</button>
     <form method="post" action="{{ url_for('retriage', email_id=e.id) }}" onsubmit="this.querySelector('button').textContent='Summarizing…'"><button>{{ 'Summarize again' if e.summary else '✨ Summarize' }}</button></form>
@@ -51,7 +65,7 @@
 
 {# 2. Reply: the main job for most emails, so it comes before the email itself #}
 {% macro reply_body() %}
-  <form method="post" action="{{ url_for('make_draft', email_id=e.id) }}" id="draft-form">
+  <form data-has-facts="{{ 1 if job and job.note else 0 }}" method="post" action="{{ url_for('make_draft', email_id=e.id) }}" id="draft-form">
     {% if options %}
     <div class="chips" style="margin-bottom:10px">
       {% for o in options %}<button type="button" data-idea="{{ o }}">{{ o }}</button>{% endfor %}
@@ -120,7 +134,9 @@ document.addEventListener("click", (ev) => {
   const chip = ev.target.closest("[data-idea]"); if (!chip) return;
   const f = document.getElementById("draft-form");
   const box = f.querySelector("#own-instructions");
-  if (NEEDS_FACTS.test(chip.dataset.idea)) {
+  // With a job note on file, status updates are written from it: no need to ask.
+  const statusIdea = /status|update|progress/i.test(chip.dataset.idea);
+  if (NEEDS_FACTS.test(chip.dataset.idea) && !(statusIdea && f.dataset.hasFacts === "1")) {
     box.value = chip.dataset.idea + ": ";
     box.placeholder = "";
     document.getElementById("facts-hint").hidden = false;

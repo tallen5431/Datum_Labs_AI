@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block title %}{{ job.title }} — Datum Labs AI{% endblock %}
+{% block back %}<a class="btn small" href="{{ url_for('jobs_board') }}">‹ Jobs</a>{% endblock %}
+{% block heading %}{{ job.title }}{% endblock %}
+{% block content %}
+
+{# 1. Where the job is #}
+<div class="card">
+  <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline">
+    <span style="font-weight:600">{{ (job.customer_name or job.customer_email)|who }}</span>
+    <span class="stage-pill">{{ labels[job.stage] }}</span>
+  </div>
+  <div class="muted" style="font-size:13px">{{ job.customer_email }}</div>
+  <div class="meta" style="margin:8px 0 4px">
+    <span>{{ labels[job.stage] }} for {{ job.stage_changed_at|waiting }}</span>
+    {% if job.last_sent %}<span>you last emailed them {{ job.last_sent|waiting }} ago</span>{% else %}<span>not emailed yet</span>{% endif %}
+    {% if job.waiting_since %}<span class="late">⏱ they're waiting {{ job.waiting_since|waiting }}</span>{% endif %}
+  </div>
+  {% if stuck %}<div class="nudge">⚠ {{ stuck }}</div>{% endif %}
+  <div class="stages" aria-label="Stages">
+    {% for st in stages if st != 'lost' %}<span title="{{ labels[st] }}" class="{{ 'on' if st == job.stage }}{{ ' past' if job.stage != 'lost' and stages.index(st) < stages.index(job.stage) }}">{{ short[st] }}</span>{% endfor %}
+  </div>
+  {% if next_stage %}
+  <form method="post" action="{{ url_for('job_stage', job_id=job.id) }}" class="actions">
+    <input type="hidden" name="stage" value="{{ next_stage }}">
+    <button class="btn primary" style="flex:1">✓ {{ next_action }}</button>
+  </form>
+  {% endif %}
+  <details class="mini"><summary>Change stage ▾</summary>
+    <form method="post" action="{{ url_for('job_stage', job_id=job.id) }}" class="actions">
+      <select name="stage" aria-label="Stage" style="flex:1">{% for st in stages %}<option value="{{ st }}" {{ 'selected' if st == job.stage }}>{{ labels[st] }}</option>{% endfor %}</select>
+      <button class="btn small">Save</button>
+    </form>
+  </details>
+</div>
+
+{# 2. The owner's own words: what status updates are written from #}
+<div class="card">
+  <h2>Where it stands</h2>
+  <form method="post" action="{{ url_for('job_note', job_id=job.id) }}">
+    <textarea name="note" class="note" placeholder="e.g. Model done, printing Thursday in 3 pieces. Ships Monday.">{{ job.note }}</textarea>
+    <div class="hint">Status updates are written only from this note and the stage, so nothing is made up. {% if job.note_updated_at %}Updated {{ job.note_updated_at|ago }}.{% endif %}</div>
+    <details class="mini"><summary>Rename job ▾</summary><input type="text" name="title" value="{{ job.title }}" aria-label="Job name" style="margin-top:6px"></details>
+    <div class="actions"><button class="btn" style="flex:1">Save</button></div>
+  </form>
+  <form method="post" action="{{ url_for('job_update', job_id=job.id) }}" class="actions" onsubmit="this.querySelector('button').textContent='Writing…'">
+    <button class="btn primary" style="flex:1">✉️ Draft a status update to {{ (job.customer_name or job.customer_email)|who }}</button>
+  </form>
+</div>
+
+{# 3. What they asked for #}
+{% if specs or photos %}
+<div class="card">
+  <h2>Details from their emails</h2>
+  {% if specs %}<ul class="specs">{% for s in specs %}<li>{{ s }}</li>{% endfor %}</ul>{% endif %}
+  {% if photos %}
+  <div class="thumbs">
+    {% for e, a in photos %}<a href="{{ url_for('attachment', email_id=e.id, index=a.i) }}" target="_blank" rel="noopener"><img src="{{ url_for('attachment', email_id=e.id, index=a.i) }}" alt="{{ a.name }}" loading="lazy"></a>{% endfor %}
+  </div>
+  {% endif %}
+</div>
+{% endif %}
+
+{# 4. The conversation #}
+<div class="card list">
+  <div class="list-h">Emails · {{ emails|length }}</div>
+  {% for e in emails %}
+  <a class="li" href="{{ url_for('email_view', email_id=e.id) }}">
+    <div class="top"><span class="from">{{ e|who }}</span><span>{{ e.received_at|localtime('%b %-d') }}</span></div>
+    <div class="sum clamp1">{{ e.summary or e.subject }}</div>
+    {% if e.status == 'open' and e.needs_reply %}<div class="meta"><span class="late">⏱ waiting {{ e.received_at|waiting }}</span></div>{% endif %}
+  </a>
+  {% else %}<div class="li muted">No emails linked yet.</div>{% endfor %}
+</div>
+
+{# 5. History #}
+{% if events %}
+<details class="fold"><summary>History · {{ events|length }} ▾</summary>
+  <div class="card list">
+    {% for ev in events %}<div class="li"><div class="top"><span>{{ ev.text }}</span><span style="white-space:nowrap">{{ ev.at|localtime('%b %-d') }}</span></div></div>{% endfor %}
+  </div>
+</details>
+{% endif %}
+{% endblock %}

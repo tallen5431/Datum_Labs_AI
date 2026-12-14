@@ -16,6 +16,7 @@ from assistant import PROMPT_VERSION, triage
 from config import Settings, logger
 from mail import MailClient
 from ollama_client import OllamaClient
+import jobs
 from store import Store, utcnow
 
 # Mail older than this when first seen (e.g. a first sync that reads back a month)
@@ -75,6 +76,10 @@ class Poller:
             self.store.supersede_threads()
             self.store.wake_snoozed(now)
             triaged = self.triage_pending()
+            try:
+                jobs.assign_pending(self.store)
+            except Exception:  # jobs must never stop mail from syncing
+                logger.exception("Could not sort emails into jobs")
             self.remind_overdue()
             self.maybe_send_digest(now)
             self.import_history()
@@ -232,11 +237,14 @@ def build_digest(store: Store, local_now: dt.datetime, details: bool = True) -> 
     title = (f"Good morning: {len(waiting)} waiting on you" if waiting
              else "Good morning: nobody is waiting on you")
     lines = []
+    stuck = jobs.nudges(store)
     if not details:  # counts only: nothing about the client leaves your network
         if waiting:
             lines.append(f"Longest wait: {wait_text(waiting[0]['received_at'])}.")
         if due:
             lines.append(f"{len(due)} due soon.")
+        if stuck:
+            lines.append(f"{len(stuck)} job{'s' if len(stuck) != 1 else ''} need a nudge.")
         lines.append(f"{len(new)} new in the last 24 hours.")
         return title, "\n".join(lines)
     for r in waiting[:3]:
@@ -245,5 +253,7 @@ def build_digest(store: Store, local_now: dt.datetime, details: bool = True) -> 
         lines.append(f"  …and {len(waiting) - 3} more")
     if due:
         lines.append(f"Due soon: " + "; ".join(f"{r['subject']} ({r['due_date']})" for r in due[:3]))
+    for j in stuck[:3]:
+        lines.append(f"• Job: {j['title']}: {j['stuck']}")
     lines.append(f"{len(new)} new in the last 24 hours.")
     return title, "\n".join(lines)

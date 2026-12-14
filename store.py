@@ -44,6 +44,25 @@ CREATE TABLE IF NOT EXISTS sync_log (
 );
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS contacts (email TEXT PRIMARY KEY, last_sent TEXT);
+CREATE TABLE IF NOT EXISTS jobs (
+    id               INTEGER PRIMARY KEY,
+    title            TEXT,
+    customer_name    TEXT,
+    customer_email   TEXT,
+    stage            TEXT DEFAULT 'quote requested',
+    note             TEXT DEFAULT '',   -- the owner's own words: where the job really stands
+    note_updated_at  TEXT,
+    stage_changed_at TEXT,
+    created_at       TEXT,
+    updated_at       TEXT
+);
+CREATE TABLE IF NOT EXISTS job_events (
+    id      INTEGER PRIMARY KEY,
+    job_id  INTEGER,
+    at      TEXT,
+    kind    TEXT,      -- created | stage | note | email
+    text    TEXT
+);
 CREATE TABLE IF NOT EXISTS ai_log (
     id           INTEGER PRIMARY KEY,
     at           TEXT DEFAULT (datetime('now')),
@@ -78,10 +97,12 @@ MIGRATIONS = {
     "superseded_by": "INTEGER",       # id of a newer email in the same conversation
     "attachments": "TEXT",            # JSON list of {i, name, type, size}; NULL = not checked yet
     "history": "INTEGER DEFAULT 0",   # 1 = older mail imported for All mail only (no AI, no alerts)
+    "job_id": "INTEGER",              # the job this email belongs to; -1 = "not a job"
+    "specs": "TEXT",                  # JSON list: measurements, quantities, part numbers quoted from it
 }
 
 PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
-_JSON_LISTS = ("action_items", "reply_options", "attachments")
+_JSON_LISTS = ("action_items", "reply_options", "attachments", "specs")
 
 
 def utcnow() -> dt.datetime:
@@ -160,12 +181,13 @@ class Store:
     def set_triage(self, email_id: int, triage: Dict[str, Any]) -> None:
         self._exec(
             """UPDATE emails SET summary=?, priority=?, category=?, needs_reply=?,
-               action_items=?, due_date=?, reply_options=?, triage_version=?, triage_error=NULL
+               action_items=?, due_date=?, reply_options=?, triage_version=?, specs=?, triage_error=NULL
                WHERE id=?""",
             (triage.get("summary", ""), triage.get("priority", "normal"),
              triage.get("category", ""), 1 if triage.get("needs_reply") else 0,
              json.dumps(triage.get("action_items") or []), triage.get("due_date") or None,
-             json.dumps(triage.get("reply_options") or []), triage.get("version", 1), email_id))
+             json.dumps(triage.get("reply_options") or []), triage.get("version", 1),
+             json.dumps(triage.get("specs") or []), email_id))
 
     def set_triage_error(self, email_id: int, error: str) -> None:
         self._exec("UPDATE emails SET triage_error=? WHERE id=?", (error[:500], email_id))
@@ -330,6 +352,76 @@ class Store:
                 out.append({"task": task, "email_id": r["id"], "subject": r["subject"],
                             "sender": r["sender_name"], "due_date": r["due_date"]})
         return out
+
+    # --- jobs: one per piece of customer work, moved through stages by hand ---------
+    def create_job(self, title: str, customer_name: str, customer_email: str,
+                   stage: str = "quote requested", now: Optional[str] = None) -> int:
+        now = now or utcnow().isoformat()
+        cur = self._exec("""INSERT INTO jobs (title, customer_name, customer_email, stage,
+                              stage_changed_at, created_at, updated_at) VALUES (?,?,?,?,?,?,?)""",
+                         (title, customer_name, (customer_email or "").lower(), stage, now, now, now))
+        self.add_job_event(cur.lastrowid, "created", f"Job created at “{stage}”", now)
+        return cur.lastrowid
+
+    def add_job_event(self, job_id: int, kind: str, text: str, at: Optional[str] = None) -> None:
+        self._exec("INSERT INTO job_events (job_id, at, kind, text) VALUES (?,?,?,?)",
+                   (job_id, at or utcnow().isoformat(), kind, text))
+
+    def job_events(self, job_id: int) -> List[Dict[str, Any]]:
+        return self._rows("SELECT * FROM job_events WHERE job_id=? ORDER BY at DESC, id DESC", (job_id,))
+
+    def get_job(self, job_id: int) -> Optional[Dict[str, Any]]:
+        rows = self._rows("SELECT * FROM jobs WHERE id=?", (job_id,))
+        return self._job_extras(rows[0]) if rows else None
+
+    def _job_extras(self, job: Dict[str, Any]) -> Dict[str, Any]:
+        """Add what the board needs: last time we emailed them, and whether they're waiting."""
+        c = self._rows("SELECT last_sent FROM contacts WHERE email=?", (job.get("customer_email") or "",))
+        job["last_sent"] = c[0]["last_sent"] if c else None
+        w = self._rows("""SELECT MIN(received_at) AS since FROM emails
+                          WHERE job_id=? AND status='open' AND needs_reply=1""", (job["id"],))
+        job["waiting_since"] = w[0]["since"] if w else None
+        return job
+
+    def jobs(self, closed: bool = False) -> List[Dict[str, Any]]:
+        op = "IN" if closed else "NOT IN"
+        rows = self._rows(f"SELECT * FROM jobs WHERE stage {op} ('paid', 'lost') ORDER BY stage_changed_at",)
+        return [self._job_extras(r) for r in rows]
+
+    def set_job_stage(self, job_id: int, stage: str) -> None:
+        now = utcnow().isoformat()
+        self._exec("UPDATE jobs SET stage=?, stage_changed_at=?, updated_at=? WHERE id=?",
+                   (stage, now, now, job_id))
+        self.add_job_event(job_id, "stage", f"Moved to “{stage}”", now)
+
+    def set_job_note(self, job_id: int, note: str) -> None:
+        now = utcnow().isoformat()
+        self._exec("UPDATE jobs SET note=?, note_updated_at=?, updated_at=? WHERE id=?",
+                   (note.strip(), now, now, job_id))
+        if note.strip():
+            self.add_job_event(job_id, "note", note.strip(), now)
+
+    def set_job_title(self, job_id: int, title: str) -> None:
+        self._exec("UPDATE jobs SET title=?, updated_at=? WHERE id=?",
+                   (title.strip(), utcnow().isoformat(), job_id))
+
+    def link_email(self, email_id: int, job_id: Optional[int]) -> None:
+        """Put an email in a job (job_id), or mark it "not a job" (-1), or unlink (None)."""
+        self._exec("UPDATE emails SET job_id=? WHERE id=?", (job_id, email_id))
+
+    def job_emails(self, job_id: int) -> List[Dict[str, Any]]:
+        return self._rows("SELECT * FROM emails WHERE job_id=? ORDER BY received_at DESC", (job_id,))
+
+    def open_job_for(self, customer_email: str) -> Optional[Dict[str, Any]]:
+        """The customer's most recently active open job, if any."""
+        rows = self._rows("""SELECT * FROM jobs WHERE customer_email=? AND stage NOT IN ('paid','lost')
+                             ORDER BY updated_at DESC LIMIT 1""", ((customer_email or "").lower(),))
+        return rows[0] if rows else None
+
+    def unassigned_job_candidates(self) -> List[Dict[str, Any]]:
+        """Recent (non-history) summarized emails not yet placed in a job or ruled out."""
+        return self._rows("""SELECT * FROM emails WHERE job_id IS NULL AND COALESCE(history, 0) = 0
+                             AND summary IS NOT NULL ORDER BY received_at""")
 
     # --- small key/value state (e.g. last digest date) -------------------
     def get_kv(self, key: str) -> Optional[str]:

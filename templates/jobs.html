@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Jobs — Datum Labs AI{% endblock %}
+{% block heading %}Jobs{% endblock %}
+{% block content %}
+{% macro job_card(j, show_stage=False) %}
+<a class="card row" href="{{ url_for('job_view', job_id=j.id) }}">
+  <div class="top">
+    <span class="from">{{ j.title }}</span>
+    <span style="white-space:nowrap">{% if show_stage %}{{ labels[j.stage] }} · {% endif %}{{ j.stage_changed_at|waiting }}</span>
+  </div>
+  <div class="sum">{{ (j.customer_name or j.customer_email)|who }}{% if j.note %} · <span class="muted">{{ j.note }}</span>{% endif %}</div>
+  <div class="meta">
+    {% if j.stuck %}<span class="soon">⚠ {{ j.stuck }}</span>
+    {% elif j.waiting_since %}<span class="late">⏱ they're waiting {{ j.waiting_since|waiting }}</span>{% endif %}
+    {% if j.last_sent %}<span>last emailed {{ j.last_sent|waiting }} ago</span>{% endif %}
+  </div>
+</a>
+{% endmacro %}
+
+{% if not open_count and not closed %}
+<div class="empty">
+  <p style="font-size:17px;color:var(--text);margin:0 0 6px">No jobs yet</p>
+  A job is made for you when a customer asks for a quote. You can also open any email and choose
+  <b>Add to a job</b>.
+</div>
+{% endif %}
+
+{% if stuck %}<div class="nudge" style="margin:4px 0 4px">⚠ {{ stuck|length }} job{{ 's' if stuck|length != 1 }} need{{ 's' if stuck|length == 1 }} a nudge: they're marked below.</div>{% endif %}
+
+{% for stage, label, items in by_stage if items %}
+<div class="group"><span>{{ label }}</span><span>{{ items|length }}</span></div>
+{% for j in items|sort(attribute='stuck', reverse=True) %}{{ job_card(j) }}{% endfor %}
+{% endfor %}
+
+{% if closed %}
+<details class="fold"><summary>Paid and closed · {{ closed|length }} ▾</summary>
+  {% for j in closed %}{{ job_card(j, show_stage=True) }}{% endfor %}
+</details>
+{% endif %}
+{% endblock %}

@@ -15,7 +15,7 @@ CATEGORIES = ("client", "quote/sales", "project", "billing", "vendor", "cold out
 
 # Bump when the prompts change: open emails summarized by an older version are
 # summarized again in the background so they pick up the improvement.
-PROMPT_VERSION = 6
+PROMPT_VERSION = 7
 
 TRIAGE_PROMPT = """You sort email for the owner of Datum Labs, a small business.
 {context}
@@ -42,6 +42,9 @@ Reply with ONLY a JSON object with these keys:
       caps". If they are waiting on us, include giving them an update. Empty list if none.
   "due_date": a YYYY-MM-DD date only if the sender gives us a deadline, else null.
       How fast a vendor says they work is not a deadline.
+  "specs": the concrete details of the work, copied exactly from the email: measurements,
+      quantities, part or model numbers, materials, colors. Short items, e.g. "4 pieces",
+      "23.8 mm inside width", "Helo HE844L160". Empty list if none.
   "reply_options": if needs_reply, 3 different replies the owner might realistically send to
       THIS email, each under 8 words, written as an instruction to our own assistant, from
       our side, e.g. "Ask for the insertion depth", never as the customer ("Please send your
@@ -88,6 +91,27 @@ _OPT_OUT = re.compile(r"(?i)unsubscribe|opt[ -]?out|commercial (follow[ -]?up|me
                       r"to stop receiving|remove you from (our|this) list")
 
 
+def grounded_specs(specs: List[str], e: Dict[str, Any]) -> List[str]:
+    """Keep only specs whose numbers and words really appear in the email. Numbers match
+    whole (so "12" is not found inside "23.8125"), but a rounded decimal ("23.8") may
+    stand for a longer one ("23.8125")."""
+    text = ((e.get("subject") or "") + " " + (e.get("body") or "")).lower()
+    text_nums = re.findall(r"\d+(?:\.\d+)?", text.replace(",", ""))
+
+    def found(n: str) -> bool:
+        return any(t == n or ("." in n and t.startswith(n)) for t in text_nums)
+
+    keep = []
+    for spec in specs:
+        nums = re.findall(r"\d+(?:\.\d+)?", spec.replace(",", ""))
+        words = re.findall(r"[a-z]{4,}", spec.lower())
+        if nums and all(found(n) for n in nums):
+            keep.append(spec)
+        elif not nums and words and sum(w in text for w in words) >= max(1, len(words) // 2):
+            keep.append(spec)
+    return keep
+
+
 def apply_rules(result: Dict[str, Any], e: Dict[str, Any]) -> Dict[str, Any]:
     """Hard rules the model can't overrule. Opt-out wording from someone we have never
     written to is a sales pitch, however it is phrased."""
@@ -114,6 +138,7 @@ def triage(client: OllamaClient, email_row: Dict[str, Any], business_context: st
     try:
         raw = client.chat(messages, json_mode=True, stats=stats)
         model_result = normalize_triage(parse_json_reply(raw))
+        model_result["specs"] = grounded_specs(model_result.get("specs") or [], email_row)
         result = apply_rules(model_result, email_row)
     except Exception as exc:
         if record:
@@ -195,21 +220,27 @@ def normalize_triage(data: Dict[str, Any]) -> Dict[str, Any]:
     options = [o for o in options if not re.search(
         r"(?i)\b(please send|send (me|us) your|your quote|by (mon|tues|wednes|thurs|fri|satur|sun)day|"
         r"by (tomorrow|next week|the end of))|\$\s?\d", o)][:3]
+    specs = [str(x).strip()[:120] for x in _as_list(data.get("specs")) if str(x).strip()][:12]
     if category in ("cold outreach", "newsletter", "spam"):
         due = None  # a sales pitch's "within 3 days" is not our deadline
     return {"summary": str(data.get("summary") or "").strip(), "priority": priority,
             "category": category, "needs_reply": bool(needs), "action_items": items,
-            "due_date": due, "reply_options": options, "version": PROMPT_VERSION}
+            "due_date": due, "reply_options": options, "specs": specs, "version": PROMPT_VERSION}
 
 
 def draft_reply(client: OllamaClient, email_row: Dict[str, Any], instructions: str = "",
-                business_context: str = "", signature: str = "", record: Recorder = None) -> str:
+                business_context: str = "", signature: str = "", record: Recorder = None,
+                job_facts: str = "") -> str:
     system = DRAFT_PROMPT.format(
         context=_context(business_context),
         signature_note="\nDo not add a signature; it is added automatically." if signature else "")
     user = _email_text(email_row)
+    if job_facts.strip():
+        user += ("\n\n---\nTrue facts about this job, set by the owner. Use them for any status or "
+                 f"progress; do not add others:\n{job_facts.strip()}")
     if instructions.strip():
         user += f"\n\n---\nOwner's instructions for the reply: {instructions.strip()}"
+    known = instructions + "\n" + job_facts
     stats: Dict[str, Any] = {}
     start = time.monotonic()
     try:
@@ -221,13 +252,15 @@ def draft_reply(client: OllamaClient, email_row: Dict[str, Any], instructions: s
                    error=str(exc), seconds=time.monotonic() - start, flags=["model call failed"])
         raise
     body = clean_draft(raw, signature)
-    body, fixes = guard_facts(body, _email_text(email_row), instructions)
+    body, fixes = guard_facts(body, _email_text(email_row), known)
     if signature:
         body = body.rstrip() + "\n\n" + signature.strip()
     if record:
-        record(kind="draft", email=email_row, stats=stats, instructions=instructions, raw=raw,
-               seconds=time.monotonic() - start,
-               flags=draft_flags(raw, bool(signature), _email_text(email_row) + instructions) + fixes)
+        record(kind="draft", email=email_row, stats=stats,
+               instructions=instructions + (f"\n[job facts]\n{job_facts}" if job_facts.strip() else ""),
+               raw=raw, seconds=time.monotonic() - start,
+               flags=draft_flags(raw, bool(signature), _email_text(email_row) + known,
+                                 has_job_facts=bool(job_facts.strip())) + fixes)
     return body
 
 
@@ -311,7 +344,7 @@ def guard_facts(draft: str, source: str, instructions: str = "") -> tuple:
     return text, flags
 
 
-def draft_flags(text: str, has_signature: bool, source: str = "") -> List[str]:
+def draft_flags(text: str, has_signature: bool, source: str = "", has_job_facts: bool = False) -> List[str]:
     flags = []
     t = text.strip()
     if not t:
@@ -328,7 +361,7 @@ def draft_flags(text: str, has_signature: bool, source: str = "") -> List[str]:
         flags.append(f"long draft ({words} words)")
     if re.search(r"(?i)\b(attached|attachment|enclosed)\b", t) and not re.search(r"(?i)attach", source):
         flags.append("says something is attached, but nothing is")
-    if re.search(r"(?i)\b(I've|I have|we've|we have) (checked|started|begun|finished|completed|been working)|"
+    if not has_job_facts and re.search(r"(?i)\b(I've|I have|we've|we have) (checked|started|begun|finished|completed|been working)|"
                  r"\bmoving forward with\b|\bmade (good |some )?progress\b|\bbeen working on\b|\bwe(?:'ve| have)? reviewed\b", t):
         flags.append("claims work or progress the model can't know about")
     if "[" in t and "]" in t:

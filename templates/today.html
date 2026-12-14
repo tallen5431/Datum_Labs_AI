@@ -21,6 +21,19 @@
 {% endfor %}
 {% if waiting|length > 6 %}<a class="btn" style="width:100%;margin-bottom:10px" href="{{ url_for('inbox') }}">See all {{ waiting|length }}</a>{% endif %}
 
+{% if stuck %}
+<div class="lbl">Jobs that need a nudge</div>
+<div class="card list">
+{% for j in stuck[:5] %}
+  <a class="li" href="{{ url_for('job_view', job_id=j.id) }}">
+    <div class="top"><span class="from">{{ j.title }}</span><span style="white-space:nowrap">{{ j.stage|stagelabel }}</span></div>
+    <div class="sum"><span class="soon">{{ j.stuck }}</span> · {{ (j.customer_name or j.customer_email)|who }}</div>
+  </a>
+{% endfor %}
+</div>
+{% if stuck|length > 5 %}<a class="btn" style="width:100%;margin-bottom:10px" href="{{ url_for('jobs_board') }}">See all {{ stuck|length }}</a>{% endif %}
+{% endif %}
+
 {% if due %}
 <div class="lbl">Due soon</div>
 {% for e in due %}

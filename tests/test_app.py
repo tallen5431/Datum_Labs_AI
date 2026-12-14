@@ -18,6 +18,10 @@ def ago(**kw):
     return format_datetime(_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(**kw))
 
 
+def ago_iso(**kw):
+    return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(**kw)).isoformat()
+
+
 def raw_email(subject="Need a quote", body="Can you quote 3 units by Friday?",
               mid="<abc@client.com>", html=None, date=None):
     m = EmailMessage()
@@ -137,7 +141,7 @@ def test_normalize_triage_cleans_bad_values():
                           "action_items": "Call back", "due_date": "null"})
     assert t == {"summary": "", "priority": "normal", "category": "other",
                  "needs_reply": True, "action_items": ["Call back"], "due_date": None,
-                 "reply_options": [], "version": PROMPT_VERSION}
+                 "reply_options": [], "specs": [], "version": PROMPT_VERSION}
 
 
 def test_parse_json_reply_tolerates_fences():
@@ -499,7 +503,7 @@ def test_ai_log_records_triage_and_draft_with_flags(ctx):
     draft, tri = rows
     assert any("invalid priority" in f for f in tri["flags"]) and any("3 reply ideas" in f for f in tri["flags"])
     assert tri["tokens_out"] == 40 and tri["model"] == "fake:1b" and tri["parsed"]["priority"] == "normal"
-    assert any("chatter" in f for f in draft["flags"]) and draft["instructions"] == "say yes"
+    assert any("chatter" in f for f in draft["flags"]) and draft["instructions"].startswith("say yes")
     assert draft["outcome"].startswith("saved to Drafts,") and "% edited" in draft["outcome"]
     report = c.get("/ai-log.txt").get_data(as_text=True)
     assert "#1 TRIAGE" in report and "invalid priority" in report and "Instructions: say yes" in report
@@ -893,3 +897,133 @@ def test_friendly_names_dates_and_waits(ctx):
     today = dt.datetime.now().astimezone().date()
     assert day(today.isoformat()) == "today" and day((today + dt.timedelta(days=1)).isoformat()) == "tomorrow"
     assert day((today - dt.timedelta(days=3)).isoformat()).startswith("overdue")
+
+
+# --- Jobs -----------------------------------------------------------------------
+import jobs as jobs_mod
+
+
+class RecordingLLM(FakeLLM):
+    """Remembers the last draft request so tests can see what the model was told."""
+    last_user = ""
+
+    def chat(self, messages, json_mode=False, stats=None, **kw):
+        if not json_mode:
+            self.last_user = messages[-1]["content"]
+        return super().chat(messages, json_mode, stats, **kw)
+
+
+def test_quote_request_creates_a_job_and_follow_ups_join_it(ctx):
+    app, store, mail, llm, sent = ctx
+    mail.raws = [raw_email(subject="Quote request: Center caps", mid="<a@x>", date=ago(days=3))]
+    poller = app.config["POLLER"]
+    poller.sync_once()
+    [job] = store.jobs()
+    assert job["title"] == "Center caps" and job["stage"] == "quote requested"
+    assert job["customer_email"] == "jane@client.com"
+    mail.raws.append(raw_email(subject="Different subject, same customer", mid="<b@x>", date=ago(days=1)))
+    poller.sync_once()
+    assert len(store.jobs()) == 1 and len(store.job_emails(job["id"])) == 2
+
+
+def test_cold_outreach_and_history_never_become_jobs(ctx):
+    app, store, mail, llm, sent = ctx
+    llm.triage.update(category="cold outreach", priority="low", needs_reply=False)
+    mail.history = [raw_email(subject="Old quote", mid="<old@x>", date=ago(days=90))]
+    app.config["POLLER"].sync_once()
+    assert store.jobs() == []
+
+
+def test_not_a_job_sticks_and_new_job_from_email(ctx):
+    app, store, mail, llm, sent = ctx
+    app.config["POLLER"].sync_once()
+    eid = store.inbox()[0]["id"]
+    [job] = store.jobs()
+    c = app.test_client()
+    # Rule it out: it leaves the job and isn't put back on the next sync.
+    store.link_email(eid, None)
+    c.post(f"/email/{eid}/job", data={"job": "none"})
+    app.config["POLLER"].sync_once()
+    assert store.get(eid)["job_id"] == -1
+    # Make a fresh job from it by hand.
+    r = c.post(f"/email/{eid}/job", data={"job": "new"})
+    assert r.status_code == 302 and "/jobs/" in r.headers["Location"]
+    assert store.get(eid)["job_id"] not in (None, -1, job["id"])
+
+
+def test_stage_note_and_board_pages(ctx):
+    app, store, mail, llm, sent = ctx
+    app.config["POLLER"].sync_once()
+    [job] = store.jobs()
+    c = app.test_client()
+    c.post(f"/jobs/{job['id']}/stage", data={"stage": "modeling"})
+    c.post(f"/jobs/{job['id']}/note", data={"note": "Model done, printing Thursday", "title": "Caps x3"})
+    c.post(f"/jobs/{job['id']}/stage", data={"stage": "nonsense"})       # ignored
+    j = store.get_job(job["id"])
+    assert j["stage"] == "modeling" and j["note"] == "Model done, printing Thursday" and j["title"] == "Caps x3"
+    assert [e["kind"] for e in store.job_events(job["id"])][:2] == ["note", "stage"]
+    board = c.get("/jobs").get_data(as_text=True)
+    assert "Modeling" in board and "Caps x3" in board and "printing Thursday" in board
+    page = c.get(f"/jobs/{job['id']}").get_data(as_text=True)
+    assert "Start printing" in page and "Draft a status update" in page
+    email_page = c.get(f"/email/{store.inbox()[0]['id']}").get_data(as_text=True)
+    assert "Caps x3" in email_page and 'data-has-facts="1"' in email_page
+
+
+def test_status_update_is_written_from_the_job_facts(tmp_path, monkeypatch):
+    monkeypatch.setattr(notify, "send", lambda *a, **k: True)
+    settings = Settings(db_path=str(tmp_path / "t.db"), mail=MailSettings(host="h", user="u", password="p"))
+    store = Store(settings.db_path)
+    llm = RecordingLLM(draft="Hi Jane,\n\nThe caps print Thursday and ship Monday.")
+    app = create_app(settings, store, FakeMail([raw_email()]), llm, start_poller=False)
+    app.config["POLLER"].sync_once()
+    [job] = store.jobs()
+    store.set_job_stage(job["id"], "printing")
+    store.set_job_note(job["id"], "Printing Thursday, ships Monday")
+    r = app.test_client().post(f"/jobs/{job['id']}/update")
+    assert r.status_code == 302 and "#draft" in r.headers["Location"]
+    assert "Printing Thursday, ships Monday" in llm.last_user and "Stage: Printing" in llm.last_user
+    draft = store.inbox()[0]["draft"]
+    assert "Thursday" in draft and "[date]" not in draft      # a fact the owner gave: kept
+    log = store.ai_log(1)[0]
+    assert not any("progress" in f for f in log["flags"])
+
+
+def test_without_job_facts_made_up_dates_still_blanked(ctx):
+    text, flags = guard_facts("Ships by Friday.", "email", "")
+    assert text == "Ships [date]."
+    text, _ = guard_facts("Ships by Friday.", "email", "\nOwner's note on where it stands: ships by Friday")
+    assert text == "Ships by Friday."
+
+
+def test_stuck_jobs_on_today_and_digest(ctx):
+    app, store, mail, llm, sent = ctx
+    app.config["POLLER"].sync_once()
+    [job] = store.jobs()
+    # While their email still needs a reply, that email is the reminder: no separate nudge.
+    store._exec("UPDATE jobs SET stage_changed_at=? WHERE id=?", (ago_iso(days=3), job["id"]))
+    assert jobs_mod.stuck_jobs(store) and jobs_mod.nudges(store) == []
+    store.set_status(store.inbox()[0]["id"], "done")       # quote sent
+    store.set_job_stage(job["id"], "quoted")
+    store._exec("UPDATE jobs SET stage_changed_at=? WHERE id=?", (ago_iso(days=8), job["id"]))
+    [stuck] = jobs_mod.nudges(store)
+    assert "follow up" in stuck["stuck"]
+    assert "Jobs that need a nudge" in app.test_client().get("/").get_data(as_text=True)
+    title, body = build_digest(store, dt.datetime.now().astimezone(), details=False)
+    assert "1 job need a nudge" in body and "Jane" not in body
+    # Emailing the customer resets the clock.
+    store.add_contacts([{"to": {"jane@client.com"}, "date": ago_iso(days=1)}])
+    assert jobs_mod.nudges(store) == []
+
+
+def test_specs_must_appear_in_the_email():
+    from assistant import grounded_specs
+    e = {"subject": "Cap", "body": "D-shaped opening 23.8125 mm wide, 4 pieces, Helo HE844L160 chrome"}
+    assert grounded_specs(["23.8 mm wide", "4 pieces", "Helo HE844L160", "chrome finish", "12 mm deep",
+                           "titanium alloy"], e) == ["23.8 mm wide", "4 pieces", "Helo HE844L160", "chrome finish"]
+
+
+def test_job_title_from_subject():
+    assert jobs_mod.job_title("Re: Quote request: D-shaped mezuzah cap") == "D-shaped mezuzah cap"
+    assert jobs_mod.job_title("回复：Part quote — Personal Vehicle (6 photos)") == "Personal Vehicle (6 photos)"
+    assert jobs_mod.job_title("") == "New job"
