@@ -232,6 +232,11 @@ def facts_for_draft(job: Dict[str, Any], now: Optional[dt.datetime] = None) -> T
     if since:
         shown[0] += f" (since {since.strftime('%b')} {since.day})"
     trusted = [f"Stage: {label}"]
+    q = job.get("latest_quote")
+    if q and q.get("total"):
+        line = f"Latest quote: ${q['total']} total" + (f", lead time {q['lead_time']}" if q.get("lead_time") else "")
+        shown.append(line)
+        trusted.append(line)
     if note_is_current(job):
         line = f"Owner's note on where it stands: {job['note'].strip()}"
         shown.append(line)

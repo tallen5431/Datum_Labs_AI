@@ -112,6 +112,9 @@ class Settings:
     auth_user: str = ""
     auth_password: str = ""
     poller_enabled: bool = True
+    backup_dir: str = ""                # "" = a 'backups' folder next to the database
+    backup_keep: int = 14               # how many nightly copies to keep
+    backup_time: str = "02:30"          # local time of the nightly backup; "" = off
     mail: MailSettings = field(default_factory=MailSettings)
 
 
@@ -151,6 +154,9 @@ def load_settings() -> Settings:
         notify_min_priority=os.getenv("NOTIFY_MIN_PRIORITY", "high").strip().lower(),
         digest_time=os.getenv("DIGEST_TIME", "07:30").strip(),
         digest_days=os.getenv("DIGEST_DAYS", "mon-fri").strip().lower(),
+        backup_dir=os.getenv("BACKUP_DIR", "").strip(),
+        backup_keep=max(1, _int("BACKUP_KEEP", 14)),
+        backup_time=os.getenv("BACKUP_TIME", "02:30").strip(),
         reply_remind_hours=max(1, _int("REPLY_REMIND_HOURS", 24)),
         business_context=business_context(os.getenv("OWNER_NAME", ""), os.getenv("BUSINESS_CONTEXT", "")),
         signature=signature(os.getenv("EMAIL_SIGNATURE", ""), os.getenv("OWNER_NAME", "")),

@@ -34,6 +34,73 @@
   </details>
 </div>
 
+{# Quote: worked out from the price list, written without AI #}
+{% set qopen = job.stage in ('quote requested', 'quoted') or not quotes %}
+<details class="card quote" id="quote" {{ 'open' if qopen }}>
+  <summary><h2 style="display:inline">Quote</h2>{% if job.latest_quote %} <span class="muted">· {{ job.latest_quote.total|usd }} on {{ job.latest_quote.created_at|localtime('%b %-d') }}</span>{% endif %}</summary>
+  {% if not rates.is_set %}<div class="nudge">Set your prices once and every quote is worked out for you. <a href="{{ url_for('prices', next=url_for('job_view', job_id=job.id)) }}">Set prices ›</a></div>{% endif %}
+  <form method="post" action="{{ url_for('job_quote', job_id=job.id) }}" id="quote-form" data-preview="{{ url_for('quote_preview', job_id=job.id) }}">
+    <div class="grid2">
+      <label class="field"><span>How many</span><input type="text" inputmode="numeric" name="qty" value="{{ quote_in.qty or '1' }}"></label>
+      <label class="field"><span>Grams per part</span><input type="text" inputmode="decimal" name="grams" value="{{ quote_in.grams or '' }}" placeholder="from the slicer"></label>
+      <label class="field"><span>Print hours per part</span><input type="text" inputmode="decimal" name="print_hours" value="{{ quote_in.print_hours or '' }}" placeholder="from the slicer"></label>
+      <label class="field"><span>Your hours (design)</span><input type="text" inputmode="decimal" name="design_hours" value="{{ quote_in.design_hours or '' }}" placeholder="once, not per part"></label>
+    </div>
+    <label class="field"><span>Extras, one per line</span><textarea name="extras" rows="2" placeholder="Brass inserts: 4.50">{{ quote_in.extras or '' }}</textarea><small>Added as they are, without markup.</small></label>
+    <div class="grid2">
+      <label class="field"><span>Shipping</span><input type="text" inputmode="decimal" name="shipping" value="{{ quote_in.shipping or '' }}" placeholder="{{ '$' ~ rates.shipping if rates.shipping not in ('0', '') else 'none' }}"></label>
+      <label class="field"><span>Lead time</span><input type="text" name="lead_time" value="{{ quote_in.lead_time or '' }}" placeholder="{{ rates.lead_time or 'e.g. 1–2 weeks' }}" maxlength="80"></label>
+    </div>
+    <label class="check"><input type="checkbox" name="itemize" value="1" {{ 'checked' if quote_in.itemize }}> Show the customer each line, not just the total</label>
+
+    <div class="quote-out" aria-live="polite">
+      <div id="q-lines" class="qlines"></div>
+      <div class="qtotal"><span>Total</span><b id="q-total">—</b></div>
+      <div id="q-warn" class="hint late"></div>
+      <details class="mini"><summary>How it's worked out ▾</summary><div id="q-owner" class="qlines muted"></div></details>
+    </div>
+    <div class="actions">
+      <button class="btn" name="action" value="save">Save</button>
+      <button class="btn primary" name="action" value="draft" style="flex:1">✉️ Draft quote email</button>
+    </div>
+    <div class="hint">The email is written from these numbers only, then you check and send it. <a href="{{ url_for('prices', next=url_for('job_view', job_id=job.id)) }}">Price list</a></div>
+  </form>
+  {% if quotes|length > 1 %}
+  <details class="mini"><summary>Earlier quotes · {{ quotes|length - 1 }} ▾</summary>
+    {% for q in quotes[1:] %}<div class="meta"><span>{{ q.total|usd }}</span><span>{{ q.created_at|localtime('%b %-d') }}</span></div>{% endfor %}
+  </details>
+  {% endif %}
+</details>
+<script>
+(function () {
+  const f = document.getElementById("quote-form");
+  if (!f) return;
+  const $ = id => document.getElementById(id);
+  const row = (cells) => { const d = document.createElement("div"); d.className = "qrow";
+    cells.forEach((c, i) => { const s = document.createElement("span"); s.textContent = c; if (i === cells.length - 1) s.className = "amt"; d.appendChild(s); });
+    return d; };
+  let timer = null, seq = 0;
+  async function preview() {
+    const mine = ++seq;
+    try {
+      const r = await fetch(f.dataset.preview, {method: "POST", body: new FormData(f)});
+      const j = await r.json();
+      if (mine !== seq) return;
+      $("q-lines").replaceChildren(); $("q-owner").replaceChildren();
+      if (!j.ok) { $("q-total").textContent = "—"; $("q-warn").textContent = j.errors.join(" "); return; }
+      j.lines.forEach(l => $("q-lines").appendChild(row(l)));
+      j.owner_lines.forEach(l => $("q-owner").appendChild(row([l[0] + (l[1] ? " (" + l[1] + ")" : ""), l[2]])));
+      $("q-owner").appendChild(row(["Your cost before markup", j.cost]));
+      $("q-total").textContent = j.total;
+      $("q-warn").textContent = (j.lead_time ? "Lead time: " + j.lead_time + ". " : "") + j.warnings.join(" ");
+      $("q-warn").classList.toggle("late", j.warnings.length > 0);
+    } catch (e) { /* offline: the buttons still work */ }
+  }
+  f.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(preview, 250); });
+  preview();
+})();
+</script>
+
 {# 2. The owner's own words: what status updates are written from #}
 <div class="card">
   <h2>Where it stands</h2>

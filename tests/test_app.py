@@ -1200,3 +1200,140 @@ def test_new_job_by_hand_starts_today(ctx):
     app.test_client().post(f"/email/{eid}/job", data={"job": "new"})
     [job] = store.jobs()
     assert jobs_mod.days_since(job["stage_changed_at"]) == 0 and jobs_mod.stuck_reason(job) is None
+
+
+# --- Quote calculator -------------------------------------------------------------
+import pricing
+from decimal import Decimal as D
+
+RATES = {"material_per_g": "0.05", "print_per_hour": "2", "labor_per_hour": "60", "setup_fee": "5",
+         "minimum": "25", "shipping": "8", "markup_pct": "20", "round_to": "1", "lead_time": "1–2 weeks"}
+
+
+def test_quote_adds_up_and_lines_match_total():
+    r = pricing.calculate(RATES, {"qty": "4", "grams": "30", "print_hours": "2.5", "design_hours": "1.5"})
+    # cost: material 4*30*.05=6, print 4*2.5*2=20, design 90, setup 5 -> 121; *1.2 = 145.2 -> 146
+    assert r["subtotal"] == D("146") and r["shipping"] == D("8") and r["total"] == D("154")
+    assert sum(a for _, a in r["lines"]) == r["total"]
+    assert [l for l, _ in r["lines"]] == ["Design and modeling", "Parts (4)", "Setup", "Shipping"]
+    assert r["cost"] == D("121.00") and r["lead_time"] == "1–2 weeks"
+    assert not any("Markup" in l for l, _ in r["lines"])      # the customer never sees the markup
+
+
+def test_minimum_extras_shipping_override_and_cents():
+    r = pricing.calculate({**RATES, "round_to": "0"}, {"qty": "1", "grams": "10", "extras": "Brass inserts: 4.50",
+                                                       "shipping": "0"})
+    # 10*.05*1.2=0.60 + setup 6.00 + inserts 4.50 = 11.10 -> minimum 25
+    assert r["total"] == D("25.00") and r["shipping"] == D("0")
+    assert ("Small-order minimum", D("13.90")) in r["lines"] and ("Brass inserts", D("4.50")) in r["lines"]
+    assert sum(a for _, a in r["lines"]) == r["total"]
+
+
+def test_bad_quote_input_is_refused_not_guessed():
+    assert pricing.parse_quote({"qty": "2.5"})[1]
+    assert pricing.parse_quote({"grams": "-3"})[1]
+    assert pricing.parse_quote({"grams": "lots"})[1]
+    assert pricing.parse_quote({"extras": "inserts"})[1]
+    assert pricing.parse_rates({"material_per_g": "abc"})[1]
+    assert pricing.parse_quote({"qty": "3", "grams": "$1,200.5", "extras": "Paint - 12"})[1] == []
+
+
+def test_quote_email_is_written_from_the_numbers():
+    r = pricing.calculate(RATES, {"qty": "4", "grams": "30", "print_hours": "2.5", "design_hours": "1.5"})
+    text = pricing.quote_email({"title": "Center caps"}, r, True, "Wanda Roche", "Best regards,\nTJ")
+    assert text.startswith("Hi Wanda,") and "Center caps" in text and "Total: $154" in text
+    assert "- Shipping: $8" in text and "Lead time: 1–2 weeks" in text and text.endswith("TJ")
+    short = pricing.quote_email({"title": "Cap"}, r, False, "", "")
+    assert "Hi there," in short and "The total is $154 for 4 parts including shipping." in short
+
+
+def test_quote_flow_in_the_app(ctx):
+    app, store, mail, llm, sent = ctx
+    app.config["POLLER"].sync_once()
+    [job] = store.jobs()
+    c = app.test_client()
+    assert b"Set prices" in c.get(f"/jobs/{job['id']}").data
+    c.post("/prices", data=RATES)
+    assert pricing.get_rates(store)["is_set"]
+    form = {"qty": "4", "grams": "30", "print_hours": "2.5", "design_hours": "1.5", "itemize": "1"}
+    assert c.post(f"/jobs/{job['id']}/quote/preview", data=form).get_json()["total"] == "$154"
+    assert c.post(f"/jobs/{job['id']}/quote/preview", data={"qty": "x"}).get_json()["ok"] is False
+    r = c.post(f"/jobs/{job['id']}/quote", data={**form, "action": "draft"})
+    eid = store.job_emails(job["id"])[0]["id"]
+    assert r.headers["Location"].endswith(f"/email/{eid}#draft")
+    assert "Total: $154" in store.get(eid)["draft"]
+    j = store.get_job(job["id"])
+    assert j["latest_quote"]["total"] == "154.00" and j["stage"] == "quote requested"
+    assert "$154" in c.get("/jobs").get_data(as_text=True)
+    # A status update may now mention the quoted price: it's a real fact.
+    assert "Latest quote: $154" in jobs_mod.facts_for_draft(j)[1]
+
+
+def test_zero_quote_is_not_saved(ctx):
+    app, store, mail, llm, sent = ctx
+    app.config["POLLER"].sync_once()
+    [job] = store.jobs()
+    app.test_client().post(f"/jobs/{job['id']}/quote", data={"qty": "1", "action": "save"})
+    assert store.quotes(job["id"]) == []
+
+
+# --- Nightly backup -----------------------------------------------------------------
+import backup as backup_mod
+import gzip as _gzip
+import sqlite3 as _sqlite3
+
+
+def test_backup_is_a_working_copy_and_old_ones_are_pruned(tmp_path):
+    store = Store(str(tmp_path / "b.db"))
+    store.set_kv("hello", "world")
+    out = tmp_path / "bk"
+    for i in range(4):
+        backup_mod.make_backup(str(tmp_path / "b.db"), str(out), keep=2,
+                               now=_dt.datetime(2026, 12, 10 + i, 2, 30))
+    files = backup_mod.list_backups(str(out))
+    assert len(files) == 2 and files[0].endswith("2026-12-13-0230.db.gz")
+    raw = tmp_path / "restored.db"
+    raw.write_bytes(_gzip.open(files[0]).read())
+    assert _sqlite3.connect(raw).execute("SELECT value FROM kv WHERE key='hello'").fetchone()[0] == "world"
+
+
+def test_backup_runs_once_a_day_after_its_time(ctx, tmp_path):
+    app, store, mail, llm, sent = ctx
+    poller = app.config["POLLER"]
+    local = _dt.datetime.now().astimezone()
+    early = local.replace(hour=1, minute=0)
+    late = local.replace(hour=3, minute=0)
+    assert poller.maybe_backup(early) is None
+    first = poller.maybe_backup(late)
+    assert first and store.get_kv("backup_last")
+    assert poller.maybe_backup(late.replace(hour=4)) is None          # already done today
+    c = app.test_client()
+    assert "Backed up" in c.get("/").get_data(as_text=True)
+    assert c.get("/backup/latest").status_code == 200
+    assert c.post("/backup").status_code == 302
+
+
+def test_backup_failure_is_reported_and_does_not_stop_sync(ctx, monkeypatch):
+    app, store, mail, llm, sent = ctx
+    def boom(*a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(backup_mod, "make_backup", boom)
+    late = _dt.datetime.now().astimezone().replace(hour=3, minute=0)
+    assert app.config["POLLER"].sync_once(late)["ok"]
+    assert "disk full" in store.get_kv("backup_error")
+    assert "Last backup failed" in app.test_client().get("/").get_data(as_text=True)
+
+
+def test_rounding_lands_on_the_parts_line_and_lines_always_sum():
+    import itertools
+    r = pricing.calculate(RATES, {"qty": "4", "grams": "30", "print_hours": "2.5", "design_hours": "1.5",
+                                  "extras": "Brass inserts: 4.50"})
+    assert ("Design and modeling", D("108.00")) in r["lines"] and r["total"] == D("158")
+    for qty, g, h, dh, rnd in itertools.product(("1", "3", "7"), ("0", "13.3", "47"), ("0", "1.7"),
+                                                ("0", "0.33"), ("0", "1", "5")):
+        r = pricing.calculate({**RATES, "round_to": rnd}, {"qty": qty, "grams": g, "print_hours": h,
+                                                            "design_hours": dh, "extras": "Paint: 3.33"})
+        assert sum(a for _, a in r["lines"]) == r["total"], (qty, g, h, dh, rnd)
+        assert all(a >= 0 for _, a in r["lines"])
+        if rnd != "0":
+            assert r["subtotal"] % D(rnd) == 0

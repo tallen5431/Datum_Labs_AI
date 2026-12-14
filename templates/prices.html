@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Price list — Datum Labs AI{% endblock %}
+{% block back %}<a class="btn small" href="{{ back or url_for('jobs_board') }}">‹ Back</a>{% endblock %}
+{% block heading %}Price list{% endblock %}
+{% block content %}
+<div class="card">
+  <p class="hint" style="margin-top:0">Every quote is worked out from these. Change them any time; quotes you've already saved keep their price.</p>
+  <form method="post" action="{{ url_for('prices') }}">
+    <input type="hidden" name="next" value="{{ back or '' }}">
+    {% for key, label, hint in fields %}
+    <label class="field">
+      <span>{{ label }}</span>
+      <span class="money-in">{% if key not in ('markup_pct',) %}<i>$</i>{% endif %}<input type="text" inputmode="decimal" name="{{ key }}" value="{{ rates[key] if rates[key] not in ('0', 0) else '' }}" placeholder="0" autocomplete="off">{% if key == 'markup_pct' %}<i>%</i>{% endif %}</span>
+      <small>{{ hint }}</small>
+    </label>
+    {% endfor %}
+    <label class="field">
+      <span>Usual lead time</span>
+      <input type="text" name="lead_time" value="{{ rates.lead_time }}" placeholder="e.g. 1–2 weeks" maxlength="80">
+      <small>Put in quotes unless you change it for that job. Leave blank to leave it out.</small>
+    </label>
+    <div class="actions"><button class="btn primary" style="flex:1">Save prices</button></div>
+  </form>
+</div>
+{% endblock %}

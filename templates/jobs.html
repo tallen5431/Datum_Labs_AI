@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Jobs — Datum Labs AI{% endblock %}
 {% block heading %}Jobs{% endblock %}
+{% block back %}<a class="btn small" href="{{ url_for('prices', next=url_for('jobs_board')) }}">Prices</a>{% endblock %}
 {% block content %}
 {% macro job_card(j, show_stage=False) %}
 <a class="card row" href="{{ url_for('job_view', job_id=j.id) }}">
@@ -12,6 +13,7 @@
   <div class="meta">
     {% if j.stuck %}<span class="soon">⚠ {{ j.stuck }}</span>
     {% elif j.waiting_since %}<span class="late">⏱ they're waiting {{ j.waiting_since|waiting }}</span>{% endif %}
+    {% if j.latest_quote %}<span>quote {{ j.latest_quote.total|usd }}</span>{% endif %}
     {% if j.last_sent %}<span>last emailed {{ j.last_sent|waiting }} ago</span>{% endif %}
   </div>
 </a>

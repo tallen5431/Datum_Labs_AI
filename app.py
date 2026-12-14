@@ -18,7 +18,9 @@ from flask import (Flask, Response, abort, flash, redirect, render_template, req
                    url_for)
 
 import ai_test
+import backup as backup_mod
 import jobs as jobs_mod
+import pricing
 from ai_report import format_report, summary_line
 from assistant import DEFAULT_REPLY_OPTIONS, draft_reply, triage
 from config import Settings, load_settings, logger
@@ -67,6 +69,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
                 and hmac.compare_digest(a.password or "", settings.auth_password):
             return None
         return Response("Login required", 401, {"WWW-Authenticate": 'Basic realm="Datum Labs AI"'})
+
+    @app.template_filter("usd")
+    def usd(value):
+        from decimal import Decimal, InvalidOperation
+        try:
+            return pricing.money(Decimal(str(value)))
+        except (InvalidOperation, ValueError):
+            return ""
 
     @app.template_filter("waiting")
     def _waiting(iso: str) -> str:
@@ -166,6 +176,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
             due=[r for r in store.due_soon(now.date()) if r["id"] not in waiting_ids],
             due_count=len(store.due_soon(now.date())),
             new=store.new_since(now - dt.timedelta(hours=24)),
+            backup_last=store.get_kv("backup_last"), backup_error=store.get_kv("backup_error"),
             greeting="Good morning" if now.hour < 12 else "Good afternoon" if now.hour < 18 else "Good evening",
             today_label=now.strftime("%A, %B %-d"))
 
@@ -285,6 +296,12 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
                                open_count=len(open_jobs), closed=store.jobs(closed=True)[-30:][::-1],
                                labels=jobs_mod.LABELS)
 
+    def quote_prefill(job):
+        last = job.get("latest_quote")
+        if last:
+            return {**last["inputs"], "itemize": last["inputs"].get("itemize", True)}
+        return {"qty": "1", "itemize": True}
+
     @app.get("/jobs/<int:job_id>")
     def job_view(job_id: int):
         job = store.get_job(job_id) or abort(404)
@@ -296,7 +313,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
                                stages=jobs_mod.ALL_STAGES, labels=jobs_mod.LABELS, short=jobs_mod.SHORT,
                                next_stage=jobs_mod.next_stage(job["stage"]),
                                next_action=jobs_mod.NEXT_ACTION.get(job["stage"]),
-                               stuck=jobs_mod.stuck_reason(job), note_current=jobs_mod.note_is_current(job))
+                               stuck=jobs_mod.stuck_reason(job), note_current=jobs_mod.note_is_current(job),
+                               rates=pricing.get_rates(store), quote_in=quote_prefill(job),
+                               quotes=store.quotes(job_id), money=pricing.money)
 
     @app.post("/jobs/<int:job_id>/stage")
     def job_stage(job_id: int):
@@ -316,14 +335,97 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         flash("Saved.", "ok")
         return redirect(url_for("job_view", job_id=job_id))
 
+    def customer_email_for(job):
+        """The customer's own email to reply on: one waiting for an answer, else their latest."""
+        theirs = [e for e in store.job_emails(job["id"])
+                  if (e.get("sender_email") or "").lower() == job["customer_email"]]
+        return next((e for e in theirs if e.get("status") == "open" and e.get("needs_reply")), None) \
+            or next(iter(theirs), None)
+
+    # --- quotes and the price list -----------------------------------------------
+    @app.route("/prices", methods=["GET", "POST"])
+    def prices():
+        if request.method == "POST":
+            rates, errors = pricing.parse_rates(request.form)
+            if errors:
+                for e in errors:
+                    flash(e, "error")
+                return render_template("prices.html", rates={**pricing.get_rates(store), **request.form.to_dict()},
+                                       fields=pricing.RATE_FIELDS, back=request.form.get("next"))
+            pricing.save_rates(store, rates)
+            flash("Prices saved.", "ok")
+            return redirect(safe_next(request.form.get("next")) or url_for("prices"))
+        return render_template("prices.html", rates=pricing.get_rates(store), fields=pricing.RATE_FIELDS,
+                               back=safe_next(request.args.get("next")))
+
+    @app.post("/jobs/<int:job_id>/quote/preview")
+    def quote_preview(job_id: int):
+        store.get_job(job_id) or abort(404)
+        q, errors = pricing.parse_quote(request.form)
+        if errors:
+            return {"ok": False, "errors": errors}
+        try:
+            return {"ok": True, **pricing.to_json(pricing.calculate(pricing.get_rates(store), q))}
+        except ValueError as exc:
+            return {"ok": False, "errors": [str(exc)]}
+
+    @app.post("/jobs/<int:job_id>/quote")
+    def job_quote(job_id: int):
+        """Save a quote, and with action=draft also write the quote email on the customer's email."""
+        job = store.get_job(job_id) or abort(404)
+        q, errors = pricing.parse_quote(request.form)
+        rates = pricing.get_rates(store)
+        result = None
+        if not errors:
+            try:
+                result = pricing.calculate(rates, q)
+            except ValueError as exc:
+                errors = [str(exc)]
+        if errors:
+            for e in errors:
+                flash(e, "error")
+            return redirect(url_for("job_view", job_id=job_id) + "#quote")
+        if not result["total"]:
+            flash("The quote comes to $0. Fill in the numbers or set your prices first.", "error")
+            return redirect(url_for("job_view", job_id=job_id) + "#quote")
+        target = customer_email_for(job) if request.form.get("action") == "draft" else None
+        if request.form.get("action") == "draft" and not target:
+            flash("Saved, but this job has no email from the customer to draft the quote on.", "error")
+        lines = [[label, str(amount)] for label, amount in result["lines"]]
+        store.add_quote(job_id, q, lines, str(result["total"]), result["lead_time"],
+                        target["id"] if target else None)
+        store.add_job_event(job_id, "quote", f"Quote worked out: {pricing.money(result['total'])}")
+        if target:
+            text = pricing.quote_email(job, result, q["itemize"],
+                                       app.jinja_env.filters["who"](job.get("customer_name") or ""),
+                                       settings.signature)
+            store.set_draft(target["id"], text)
+            flash("Quote drafted. Check it, send it, then tap “✓ Quote sent” on the job.", "ok")
+            return redirect(url_for("email_view", email_id=target["id"]) + "#draft")
+        flash(f"Quote saved: {pricing.money(result['total'])}.", "ok")
+        return redirect(url_for("job_view", job_id=job_id) + "#quote")
+
+    # --- backups -------------------------------------------------------------------
+    @app.post("/backup")
+    def backup_now():
+        path = poller.maybe_backup(force=True)
+        flash("Backed up." if path else "Backup failed: " + (store.get_kv("backup_error") or "see the log"),
+              "ok" if path else "error")
+        return redirect(url_for("today"))
+
+    @app.get("/backup/latest")
+    def backup_latest():
+        files = backup_mod.list_backups(backup_mod.backup_dir(settings.db_path, settings.backup_dir))
+        if not files:
+            abort(404)
+        return send_file(files[0], mimetype="application/gzip", as_attachment=True,
+                         download_name=os.path.basename(files[0]))
+
     @app.post("/jobs/<int:job_id>/update")
     def job_update(job_id: int):
         """Draft a status update to the customer from the job's real stage and note."""
         job = store.get_job(job_id) or abort(404)
-        emails = store.job_emails(job_id)
-        theirs = [e for e in emails if (e.get("sender_email") or "").lower() == job["customer_email"]]
-        target = next((e for e in theirs if e.get("status") == "open" and e.get("needs_reply")), None) \
-            or next(iter(theirs), None)
+        target = customer_email_for(job)
         if not target:
             flash("This job has no email from the customer to reply to.", "error")
             return redirect(url_for("job_view", job_id=job_id))
@@ -450,7 +552,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
     @app.get("/healthz")
     def healthz():
         return {"ok": True, "mail_configured": settings.mail.configured,
-                "ollama": llm.reachable()}
+                "ollama": llm.reachable(), "last_backup": store.get_kv("backup_last")}
 
     # --- installable app (PWA) ----------------------------------------------
     @app.get("/manifest.webmanifest")

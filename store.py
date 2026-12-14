@@ -63,6 +63,16 @@ CREATE TABLE IF NOT EXISTS job_events (
     kind    TEXT,      -- created | stage | note | email
     text    TEXT
 );
+CREATE TABLE IF NOT EXISTS quotes (
+    id          INTEGER PRIMARY KEY,
+    job_id      INTEGER,
+    created_at  TEXT,
+    inputs      TEXT,      -- JSON: what the owner typed
+    lines       TEXT,      -- JSON: [[label, "12.50"], ...] as the customer sees them
+    total       TEXT,      -- decimal string
+    lead_time   TEXT,
+    drafted_to  INTEGER    -- email id the quote email was drafted on, if any
+);
 CREATE TABLE IF NOT EXISTS ai_log (
     id           INTEGER PRIMARY KEY,
     at           TEXT DEFAULT (datetime('now')),
@@ -381,7 +391,28 @@ class Store:
         w = self._rows("""SELECT MIN(received_at) AS since FROM emails
                           WHERE job_id=? AND status='open' AND needs_reply=1""", (job["id"],))
         job["waiting_since"] = w[0]["since"] if w else None
+        job["latest_quote"] = self.latest_quote(job["id"])
         return job
+
+    # --- quotes ------------------------------------------------------------
+    def add_quote(self, job_id: int, inputs: Dict[str, Any], lines: List[Any], total: str,
+                  lead_time: str = "", drafted_to: Optional[int] = None) -> int:
+        cur = self._exec("""INSERT INTO quotes (job_id, created_at, inputs, lines, total, lead_time, drafted_to)
+                            VALUES (?,?,?,?,?,?,?)""",
+                         (job_id, utcnow().isoformat(), json.dumps(inputs), json.dumps(lines), total,
+                          lead_time, drafted_to))
+        return cur.lastrowid
+
+    def quotes(self, job_id: int) -> List[Dict[str, Any]]:
+        rows = self._rows("SELECT * FROM quotes WHERE job_id=? ORDER BY id DESC", (job_id,))
+        for r in rows:
+            r["inputs"] = json.loads(r["inputs"] or "{}")
+            r["lines"] = json.loads(r["lines"] or "[]")
+        return rows
+
+    def latest_quote(self, job_id: int) -> Optional[Dict[str, Any]]:
+        rows = self.quotes(job_id)
+        return rows[0] if rows else None
 
     def jobs(self, closed: bool = False) -> List[Dict[str, Any]]:
         op = "IN" if closed else "NOT IN"

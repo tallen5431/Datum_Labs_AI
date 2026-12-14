@@ -56,5 +56,12 @@
 {% endfor %}
 </div>
 {% endif %}
-<div class="foot"><a href="{{ url_for('ai_log_page') }}">AI quality log</a></div>
+<div class="foot">
+  <a href="{{ url_for('ai_log_page') }}">AI quality log</a> · <a href="{{ url_for('prices') }}">Price list</a>
+  <div style="margin-top:6px">
+    {% if backup_error %}<span class="late">⚠ Last backup failed.</span>{% elif backup_last %}Backed up {{ backup_last|ago }}.{% else %}Not backed up yet.{% endif %}
+    <form method="post" action="{{ url_for('backup_now') }}" style="display:inline"><button class="linkbtn">Back up now</button></form>
+    {% if backup_last %}· <a href="{{ url_for('backup_latest') }}">Download</a>{% endif %}
+  </div>
+</div>
 {% endblock %}

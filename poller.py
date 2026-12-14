@@ -11,6 +11,7 @@ import datetime as dt
 import threading
 from typing import Optional
 
+import backup
 import notify
 from assistant import PROMPT_VERSION, triage
 from config import Settings, logger
@@ -50,6 +51,7 @@ class Poller:
         if not self._run_lock.acquire(blocking=False):
             return {"ok": True, "fetched": 0, "triaged": 0, "message": "Sync already running"}
         try:
+            self.maybe_backup(now)
             fetched, problems = 0, []
             if self.settings.mail.configured:
                 known = self.store.known_message_ids()
@@ -90,6 +92,38 @@ class Poller:
             return {"ok": True, "fetched": fetched, "triaged": triaged, "message": msg}
         finally:
             self._run_lock.release()
+
+    def maybe_backup(self, now: Optional[dt.datetime] = None, force: bool = False) -> Optional[str]:
+        """Once a day, at or after BACKUP_TIME (local), copy the database. A missed night is
+        made up the next time the app runs. Never stops mail syncing."""
+        t = self.settings.backup_time
+        local = (now or utcnow()).astimezone()
+        today = local.date().isoformat()
+        if not force:
+            if not t:
+                return None
+            try:
+                hh, mm = (int(x) for x in t.split(":", 1))
+            except ValueError:
+                logger.warning("BACKUP_TIME %r is not HH:MM", t)
+                return None
+            if (local.hour, local.minute) < (hh, mm) or self.store.get_kv("backup_day") == today:
+                return None
+        try:
+            path = backup.make_backup(self.settings.db_path,
+                                      backup.backup_dir(self.settings.db_path, self.settings.backup_dir),
+                                      self.settings.backup_keep, local)
+        except Exception as exc:
+            logger.error("Backup failed: %s", exc)
+            self.store.set_kv("backup_error", f"{utcnow().isoformat()} {exc}")
+            if not force:
+                self.store.set_kv("backup_day", today)   # try again tomorrow, not every 5 minutes
+            return None
+        self.store.set_kv("backup_day", today)
+        self.store.set_kv("backup_last", utcnow().isoformat())
+        self.store.set_kv("backup_error", "")
+        logger.info("Backed up to %s", path)
+        return path
 
     def triage_pending(self) -> int:
         done = 0
