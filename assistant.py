@@ -15,7 +15,7 @@ CATEGORIES = ("client", "quote/sales", "project", "billing", "vendor", "cold out
 
 # Bump when the prompts change: open emails summarized by an older version are
 # summarized again in the background so they pick up the improvement.
-PROMPT_VERSION = 4
+PROMPT_VERSION = 5
 
 TRIAGE_PROMPT = """You sort email for the owner of Datum Labs, a small business.
 {context}
@@ -40,9 +40,12 @@ Reply with ONLY a JSON object with these keys:
       expects an answer. Cold outreach, newsletters and automated mail: false.
   "action_items": short tasks for us naming the person, e.g. "Send Wanda a quote for 4 center
       caps". If they are waiting on us, include giving them an update. Empty list if none.
-  "due_date": a YYYY-MM-DD date if the email names a deadline, else null.
+  "due_date": a YYYY-MM-DD date only if the sender gives us a deadline, else null.
+      How fast a vendor says they work is not a deadline.
   "reply_options": if needs_reply, 3 different replies the owner might realistically send to
-      THIS email, each under 8 words, written as an instruction. Fit them to the situation:
+      THIS email, each under 8 words, written as an instruction to our own assistant, from
+      our side, e.g. "Ask for the insertion depth", never as the customer ("Please send your
+      quote"). Never put a date or price in them. Fit them to the situation:
       a customer waiting on us gets options like giving a status update, a date, or asking for
       what we still need, never declining. Else an empty list.
 Use only facts from the email."""
@@ -178,6 +181,12 @@ def normalize_triage(data: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(options, str):
         options = [options]
     options = [str(o).strip().rstrip(".")[:60] for o in options if str(o).strip()][:3] if needs else []
+    # Ideas must come from our side and carry no commitments the owner hasn't made.
+    options = [o for o in options if not re.search(
+        r"(?i)\b(please send|send (me|us) your|your quote|by (mon|tues|wednes|thurs|fri|satur|sun)day|"
+        r"by (tomorrow|next week|the end of)|\$\s?\d)", o)]
+    if category in ("cold outreach", "newsletter", "spam"):
+        due = None  # a sales pitch's "within 3 days" is not our deadline
     return {"summary": str(data.get("summary") or "").strip(), "priority": priority,
             "category": category, "needs_reply": bool(needs), "action_items": items,
             "due_date": due, "reply_options": options, "version": PROMPT_VERSION}
@@ -247,6 +256,12 @@ _DURATION = re.compile(rf"(?i)\b{_NUM_WORD}(?:\s*(?:-|–|to)\s*{_NUM_WORD})?\s+
 _MONEY = re.compile(r"(?i)(?:US\s?)?\$\s?\d[\d,]*(?:\.\d+)?(?:[kK]\b)?|\b\d[\d,]*(?:\.\d+)?\s?(?:USD|dollars)\b")
 
 
+_DAYS = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+_MONTHS = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+_WHEN = re.compile(rf"(?i)\b(?:(?:by|on|until|before|next|this)\s+{_DAYS}|by (?:tomorrow|tonight|end of (?:the )?(?:day|week))"
+                   rf"|(?:by|on|before)\s+{_MONTHS}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?)\b")
+
+
 def _digits(text: str) -> str:
     return re.sub(r"[,\s]", "", text)
 
@@ -274,8 +289,15 @@ def guard_facts(draft: str, source: str, instructions: str = "") -> tuple:
         flags.append(f"made-up timescale {m.group(0)!r} replaced with [timeline]")
         return "[timeline]"
 
+    def when(m):
+        if m.group(0).lower() in known_words:
+            return m.group(0)
+        flags.append(f"made-up date {m.group(0)!r} replaced with [date]")
+        return "[date]"
+
     text = _MONEY.sub(money, draft)
     text = _DURATION.sub(duration, text)
+    text = _WHEN.sub(when, text)
     return text, flags
 
 

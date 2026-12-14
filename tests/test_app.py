@@ -843,3 +843,18 @@ def test_mail_client_history_skips_known(tmp_path):
                     imap_factory=lambda h, p: box)
     items = mc.fetch_history({"<a@x>"}, "Archive")
     assert [i.message_id for i in items] == ["<b@x>"]
+
+
+def test_made_up_dates_become_blanks_unless_given():
+    text, flags = guard_facts("We aim to get your quote back by Friday. Ships on Dec 20th.", "email", "")
+    assert text == "We aim to get your quote back [date]. Ships [date]." and len(flags) == 2
+    assert guard_facts("Ready by Friday.", "email", "say ready by Friday")[0] == "Ready by Friday."
+
+
+def test_pitch_has_no_due_date_and_ideas_are_from_our_side():
+    t = normalize_triage({"summary": "x", "priority": "low", "category": "cold outreach", "due_date": "2026-12-16"})
+    assert t["due_date"] is None
+    t = normalize_triage({"summary": "x", "needs_reply": True, "category": "quote/sales",
+                          "reply_options": ["Please send your quote by Friday.", "Ask for the insertion depth",
+                                            "Quote $40 each"]})
+    assert t["reply_options"] == ["Ask for the insertion depth"]
