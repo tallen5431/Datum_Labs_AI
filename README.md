@@ -58,6 +58,12 @@ The plan for what comes next is in [docs/plan.html](docs/plan.html).
 If the app is reachable from outside your LAN or tailnet, set `DATUM_AUTH_USER` and
 `DATUM_AUTH_PASSWORD`, and only serve it over HTTPS.
 
+## Finding any email
+
+**Inbox → All mail** lists every email, newest first, whatever its status, with a search box
+(name, subject or any words in the email). Tap an email to open it in place: the summary,
+to-dos and the full original, with **Copy email** and **Copy summary** buttons.
+
 ## Checking how well the local model is doing
 
 Open **AI quality log**, linked at the bottom of the Today screen, or go to `/ai-log`. It records

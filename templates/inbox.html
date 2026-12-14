@@ -1,15 +1,38 @@
 {% extends "base.html" %}
-{% from "_card.html" import mail_card %}
+{% from "_card.html" import mail_card, mail_fold %}
 {% block heading %}Inbox{% endblock %}
 {% block content %}
 <div class="tabs">
   <a href="?view=attention" class="{{ 'on' if view=='attention' }}">Needs you</a>
-  <a href="?view=all" class="{{ 'on' if view=='all' }}">All open</a>
+  <a href="?view=all" class="{{ 'on' if view=='all' }}">Open</a>
+  <a href="?view=mail" class="{{ 'on' if view=='mail' }}">All mail</a>
   <a href="?view=snoozed" class="{{ 'on' if view=='snoozed' }}">Snoozed{% if snoozed_count %} · {{ snoozed_count }}{% endif %}</a>
   <a href="?view=done" class="{{ 'on' if view=='done' }}">Done</a>
 </div>
 
-{% if view == 'all' %}
+{% if view == 'mail' %}
+  <form method="get" class="search">
+    <input type="hidden" name="view" value="mail">
+    <input type="search" name="q" value="{{ q }}" placeholder="Search name, subject or text" aria-label="Search all mail">
+  </form>
+  {% for e in rows %}{{ mail_fold(e) }}
+  {% else %}<div class="empty">{{ 'Nothing matches “' ~ q ~ '”.' if q else 'No emails yet.' }}</div>
+  {% endfor %}
+  <div class="actions" style="justify-content:space-between">
+    {% if page > 0 %}<a class="btn small" href="?view=mail&q={{ q|urlencode }}&page={{ page - 1 }}">‹ Newer</a>{% else %}<span></span>{% endif %}
+    {% if more %}<a class="btn small" href="?view=mail&q={{ q|urlencode }}&page={{ page + 1 }}">Older ›</a>{% endif %}
+  </div>
+  <script>
+  // Load each email's text the first time it's opened, so the list stays quick.
+  document.addEventListener("toggle", async (ev) => {
+    const d = ev.target; if (!d.classList || !d.classList.contains("fold-card") || !d.open || d.dataset.loaded) return;
+    d.dataset.loaded = "1";
+    const pre = d.querySelector(".orig");
+    try { const r = await fetch("/email/" + d.dataset.id + ".txt"); pre.textContent = r.ok ? await r.text() : "Could not load this email."; }
+    catch (_) { pre.textContent = "Could not load this email."; delete d.dataset.loaded; }
+  }, true);
+  </script>
+{% elif view == 'all' %}
   {% set reply = rows | selectattr('needs_reply') | list %}
   {% set quiet = rows | rejectattr('needs_reply') | selectattr('priority', 'in', ['low']) | list %}
   {% set rest = rows | rejectattr('needs_reply') | rejectattr('priority', 'in', ['low']) | list %}

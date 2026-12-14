@@ -17,3 +17,35 @@
   </div>
 </a>
 {% endmacro %}
+
+{# The same card, but it opens in place: summary, to-dos, the original email and copy buttons. #}
+{% macro mail_fold(e) %}
+<details class="card fold-card {{ 'dim' if e.priority == 'low' }}" data-id="{{ e.id }}">
+  <summary class="row">
+    <div class="top">
+      <span class="from">{% if e.priority in ('urgent', 'high') %}<span class="pdot {{ e.priority }}"></span>{% endif %}{{ e.sender_name or e.sender_email }}</span>
+      <span>{{ e.received_at|localtime('%b %-d') }}</span>
+    </div>
+    <div class="subj">{{ e.subject }}</div>
+    <div class="sum clamp">{{ e.summary or 'Not summarized yet.' }}</div>
+    <div class="meta">
+      {% if e.status == 'open' and e.needs_reply %}<span class="{{ 'late' if e.received_at is overdue else 'wait' }}">⏱ waiting {{ e.received_at|waiting }}</span>
+      {% elif e.status == 'snoozed' %}<span class="wait">💤 snoozed</span>
+      {% elif e.replied_at %}<span>✓ you replied</span>
+      {% elif e.status == 'done' %}<span>✓ done</span>{% endif %}
+      {% if e.category %}<span>{{ e.category }}</span>{% endif %}
+      {% if e.folder and e.folder != 'INBOX' %}<span>in {{ e.folder }}</span>{% endif %}
+    </div>
+  </summary>
+  <div class="fold-body">
+    {% if e.summary %}<p id="sum-{{ e.id }}" style="margin:0 0 6px">{{ e.summary }}</p>{% endif %}
+    {% if e.action_items %}<ul style="margin:0 0 6px;padding-left:20px">{% for a in e.action_items %}<li>{{ a }}</li>{% endfor %}</ul>{% endif %}
+    <pre class="body orig" id="orig-{{ e.id }}">Loading…</pre>
+    <div class="actions">
+      <button class="btn small" type="button" data-copy="orig-{{ e.id }}">📋 Copy email</button>
+      {% if e.summary %}<button class="btn small" type="button" data-copy="sum-{{ e.id }}">📋 Copy summary</button>{% endif %}
+      <a class="btn small" href="{{ url_for('email_view', email_id=e.id) }}" style="margin-left:auto">Open / reply ›</a>
+    </div>
+  </div>
+</details>
+{% endmacro %}

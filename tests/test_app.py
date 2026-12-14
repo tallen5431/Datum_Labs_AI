@@ -734,3 +734,20 @@ def test_rule_flag_only_when_the_model_actually_disagreed(tmp_path):
         out = triage(llm, row, "", record=lambda **k: logged.append(k))
         assert out["category"] == "cold outreach"
         assert any("overruled" in f for f in logged[0]["flags"]) == expect_flag
+
+
+def test_all_mail_lists_everything_searches_and_serves_text(ctx):
+    app, store, mail, llm, sent = ctx
+    mail.raws = [raw_email(subject="Center caps", mid="<1@x>", body="Four chrome caps please"),
+                 raw_email(subject="Probe cables", mid="<2@x>", body="We make harnesses")]
+    app.config["POLLER"].sync_once()
+    done_id = store.all_mail("harnesses")[0]["id"]
+    store.set_status(done_id, "done")
+    c = app.test_client()
+    page = c.get("/inbox?view=mail").get_data(as_text=True)
+    assert "Center caps" in page and "Probe cables" in page and "✓ done" in page
+    page = c.get("/inbox?view=mail&q=chrome").get_data(as_text=True)
+    assert "Center caps" in page and "Probe cables" not in page
+    txt = c.get(f"/email/{done_id}.txt")
+    assert txt.mimetype == "text/plain" and "Subject: Probe cables" in txt.get_data(as_text=True)
+    assert "We make harnesses" in txt.get_data(as_text=True)

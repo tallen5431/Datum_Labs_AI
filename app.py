@@ -25,6 +25,8 @@ from ollama_client import OllamaClient
 from poller import Poller, wait_text
 from store import Store
 
+PAGE_SIZE = 50   # emails per page in All mail
+
 
 def create_app(settings: Settings | None = None, store: Store | None = None,
                mail: MailClient | None = None, llm: OllamaClient | None = None,
@@ -99,6 +101,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
     @app.get("/inbox")
     def inbox():
         view = request.args.get("view", "attention")
+        if view == "mail":
+            q = request.args.get("q", "").strip()
+            page = max(0, request.args.get("page", 0, type=int))
+            rows = store.all_mail(q, limit=PAGE_SIZE + 1, offset=page * PAGE_SIZE)
+            return render_template("inbox.html", rows=rows[:PAGE_SIZE], view=view, q=q, page=page,
+                                   more=len(rows) > PAGE_SIZE,
+                                   snoozed_count=len(store.inbox("snoozed")))
         if view in ("done", "snoozed"):
             rows = store.inbox(view)
         else:
@@ -109,6 +118,15 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
                     and (r.get("needs_reply") or r.get("priority") in ("urgent", "high")))]
         return render_template("inbox.html", rows=rows, view=view,
                                snoozed_count=len(store.inbox("snoozed")))
+
+    @app.get("/email/<int:email_id>.txt")
+    def email_text(email_id: int):
+        """The whole email as plain text, for copy and paste (used by All mail)."""
+        e = store.get(email_id) or abort(404)
+        when = _localtime(e.get("received_at"), "%a %b %-d %Y, %-I:%M %p")
+        text = (f"From: {e.get('sender_name') or ''} <{e.get('sender_email')}>\nDate: {when}\n"
+                f"Subject: {e.get('subject')}\n\n{e.get('body') or ''}")
+        return text, 200, {"Content-Type": "text/plain; charset=utf-8"}
 
     @app.get("/email/<int:email_id>")
     def email_view(email_id: int):

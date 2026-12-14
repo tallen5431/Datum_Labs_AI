@@ -275,6 +275,17 @@ class Store:
                                      r["received_at"] if r.get("needs_reply") else ""))
         return rows
 
+    def all_mail(self, query: str = "", limit: int = 50, offset: int = 0) -> List[Dict[str, Any]]:
+        """Every email, newest first, optionally filtered by words in it."""
+        where, args = "", []
+        for word in (query or "").split()[:6]:
+            like = f"%{word}%"
+            where += (" AND (subject LIKE ? OR sender_name LIKE ? OR sender_email LIKE ?"
+                      " OR summary LIKE ? OR body LIKE ?)")
+            args += [like] * 5
+        return self._rows(f"SELECT * FROM emails WHERE 1=1{where} ORDER BY received_at DESC LIMIT ? OFFSET ?",
+                          (*args, limit, offset))
+
     def waiting(self) -> List[Dict[str, Any]]:
         """Replies you owe, longest wait first."""
         return self._rows("SELECT * FROM emails WHERE status='open' AND needs_reply=1 "
