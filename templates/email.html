@@ -38,6 +38,7 @@
       {% for o in options %}<button type="button" data-idea="{{ o }}">{{ o }}</button>{% endfor %}
     </div>
     {% endif %}
+    <div id="facts-hint" class="meta" hidden style="margin-bottom:6px">Add the facts after the colon, e.g. “$45 each, ready Friday” or “printing next week”. Then tap Draft. Anything left out becomes a [blank] to fill in.</div>
     <input type="text" name="instructions" id="own-instructions" placeholder="{{ 'Or say what to write…' if options else 'What to say, e.g. “thanks, not right now”' }}">
     <div class="actions"><button class="btn primary" type="submit" style="flex:1">✨ {{ 'Write a new draft' if e.draft else 'Draft a reply' }}</button></div>
   </form>
@@ -93,10 +94,21 @@ Subject: {{ e.subject }}
 
 <script>
 // Tapping a reply idea puts it in the box and drafts it; Enter in the box drafts what you typed.
+// Ideas that need facts only you know (a price, a date, how the job is going) wait for you
+// to add them first, so the AI doesn't make them up.
+const NEEDS_FACTS = /quote|price|cost|status|update|progress|timeline|date|delivery|lead time|estimate|completion|when/i;
 document.addEventListener("click", (ev) => {
   const chip = ev.target.closest("[data-idea]"); if (!chip) return;
   const f = document.getElementById("draft-form");
-  f.querySelector("#own-instructions").value = chip.dataset.idea;
+  const box = f.querySelector("#own-instructions");
+  if (NEEDS_FACTS.test(chip.dataset.idea)) {
+    box.value = chip.dataset.idea + ": ";
+    box.placeholder = "";
+    document.getElementById("facts-hint").hidden = false;
+    box.focus(); box.setSelectionRange(box.value.length, box.value.length);
+    return;
+  }
+  box.value = chip.dataset.idea;
   f.requestSubmit();
 });
 document.addEventListener("submit", (ev) => {

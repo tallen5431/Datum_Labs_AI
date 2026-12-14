@@ -715,3 +715,10 @@ def test_follow_up_in_same_thread_closes_older_one(ctx):
     store.set_status(old["id"], "open")
     poller.sync_once()
     assert store.get(old["id"])["status"] == "open"
+
+
+def test_draft_flags_name_only_ending_and_more_invented_progress():
+    flags = draft_flags("Hi Chroe,\n\nI've been working on the model.\n\nTJ Allen\nDatum Labs", True)
+    assert any("sign-off" in f for f in flags)
+    assert any("progress" in f for f in flags)
+    assert not any("sign-off" in f for f in draft_flags("Hi Jo,\n\nThanks for the photos.", True))

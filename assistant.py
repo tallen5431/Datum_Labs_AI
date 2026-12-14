@@ -15,14 +15,15 @@ CATEGORIES = ("client", "quote/sales", "project", "billing", "vendor", "cold out
 
 # Bump when the prompts change: open emails summarized by an older version are
 # summarized again in the background so they pick up the improvement.
-PROMPT_VERSION = 3
+PROMPT_VERSION = 4
 
 TRIAGE_PROMPT = """You sort email for the owner of Datum Labs, a small business.
 {context}
 The newest message is at the top; quoted older messages below it are only context.
 Reply with ONLY a JSON object with these keys:
   "summary": 1-2 plain sentences: who wants what from us, and by when. Say so if they are
-      chasing an earlier request or have been waiting.
+      chasing an earlier request or have been waiting. Refer to people by name or "they";
+      never guess he or she.
   "priority": one of {priorities}.
       urgent = money owed to us, a customer blocked, or a deadline within 48 hours.
       high = a customer or prospective customer asking for a quote, an order or an update,
@@ -56,6 +57,7 @@ Never invent facts. Unless the owner's instructions give them, do not write:
 - lead times, dates or how long anything takes: write [timeline]
 - that anything is attached or enclosed (nothing is attached)
 - that work has started, been checked, or made progress: write [status]
+- requirements of ours, e.g. that we need a sample, drawing or deposit
 Put a short [placeholder] like these wherever a fact is needed.
 Return only the body: start with a greeting using their first name and end with your last
 sentence. No subject line, no sign-off, no name; the signature is added automatically."""
@@ -282,7 +284,7 @@ def draft_flags(text: str, has_signature: bool, source: str = "") -> List[str]:
     if re.search(r"(?im)^subject:", t):
         flags.append("included a Subject line")
     tail = t.splitlines()[-5:]
-    if any(_SIGNOFF.match(l) for l in tail) or any(re.search(r"\[[^\]]*name[^\]]*\]", l, re.I) for l in tail):
+    if any(_SIGNOFF.match(l) for l in tail) or (tail and len(tail[-1].split()) <= 4 and not tail[-1].strip().endswith((".", "?", "!", ":"))) or any(re.search(r"\[[^\]]*name[^\]]*\]", l, re.I) for l in tail):
         flags.append("added its own sign-off or name (removed automatically)")
     words = len(t.split())
     if words > 250:
@@ -290,7 +292,7 @@ def draft_flags(text: str, has_signature: bool, source: str = "") -> List[str]:
     if re.search(r"(?i)\b(attached|attachment|enclosed)\b", t) and not re.search(r"(?i)attach", source):
         flags.append("says something is attached, but nothing is")
     if re.search(r"(?i)\b(I've|I have|we've|we have) (checked|started|begun|finished|completed|been working)|"
-                 r"\bmoving forward with\b|\bmade (good )?progress\b", t):
+                 r"\bmoving forward with\b|\bmade (good |some )?progress\b|\bbeen working on\b|\bwe(?:'ve| have)? reviewed\b", t):
         flags.append("claims work or progress the model can't know about")
     if "[" in t and "]" in t:
         flags.append("info: contains [placeholders] to fill in")
