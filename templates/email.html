@@ -82,7 +82,7 @@
 <details class="card" {{ 'open' if not e.summary }}>
   <summary style="cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:8px">
     <h2 style="margin:0">Original email ▾</h2>
-    <button class="btn small" type="button" data-copy="full-email" onclick="event.stopPropagation()">📋 Copy email</button>
+    <button class="btn small" type="button" data-copy="full-email">📋 Copy email</button>
   </summary>
   <pre class="body" style="margin-top:10px">{{ e.body }}</pre>
 </details>

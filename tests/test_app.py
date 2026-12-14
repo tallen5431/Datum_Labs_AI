@@ -858,3 +858,20 @@ def test_pitch_has_no_due_date_and_ideas_are_from_our_side():
                           "reply_options": ["Please send your quote by Friday.", "Ask for the insertion depth",
                                             "Quote $40 each"]})
     assert t["reply_options"] == ["Ask for the insertion depth"]
+
+
+def test_comma_joined_ideas_and_todos_are_split():
+    t = normalize_triage({"summary": "x", "needs_reply": True, "category": "quote/sales",
+                          "action_items": "Send Wanda a quote update, Ask Wanda for more info",
+                          "reply_options": ["Give a status update, Provide a date for completion, Ask for her part"]})
+    assert t["action_items"] == ["Send Wanda a quote update", "Ask Wanda for more info"]
+    assert t["reply_options"] == ["Give a status update", "Provide a date for completion", "Ask for her part"]
+    assert normalize_triage({"summary": "x", "action_items": ["Make 4 caps, possibly more"]})["action_items"] == \
+        ["Make 4 caps, possibly more"]
+
+
+def test_copy_buttons_are_not_blocked(ctx):
+    app, store, mail, llm, sent = ctx
+    app.config["POLLER"].sync_once()
+    page = app.test_client().get(f"/email/{store.inbox()[0]['id']}").get_data(as_text=True)
+    assert 'data-copy="full-email"' in page and "stopPropagation()\">" not in page

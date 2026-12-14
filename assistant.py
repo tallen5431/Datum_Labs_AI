@@ -15,7 +15,7 @@ CATEGORIES = ("client", "quote/sales", "project", "billing", "vendor", "cold out
 
 # Bump when the prompts change: open emails summarized by an older version are
 # summarized again in the background so they pick up the improvement.
-PROMPT_VERSION = 5
+PROMPT_VERSION = 6
 
 TRIAGE_PROMPT = """You sort email for the owner of Datum Labs, a small business.
 {context}
@@ -161,6 +161,20 @@ def triage_flags(raw: str, result: Dict[str, Any]) -> List[str]:
     return flags
 
 
+def _as_list(value) -> list:
+    """Models sometimes send a list as one string: "Do A, Do B, Ask C". Split it up.
+    Splits on newlines, semicolons, and commas followed by a capital letter, so
+    "4 caps, possibly more" stays whole."""
+    if not value:
+        return []
+    if isinstance(value, str):
+        value = [value]
+    out = []
+    for v in value:
+        out += [p for p in re.split(r"\s*(?:\n|;|,\s*(?=[A-Z]))\s*", str(v).strip()) if p.strip()]
+    return out
+
+
 def normalize_triage(data: Dict[str, Any]) -> Dict[str, Any]:
     priority = str(data.get("priority") or "normal").lower().strip()
     if priority not in PRIORITIES:
@@ -168,18 +182,14 @@ def normalize_triage(data: Dict[str, Any]) -> Dict[str, Any]:
     category = str(data.get("category") or "other").lower().strip()
     if category not in CATEGORIES:
         category = "other"
-    items = data.get("action_items") or []
-    if isinstance(items, str):
-        items = [items]
+    items = _as_list(data.get("action_items"))
     items = [str(i).strip() for i in items if str(i).strip()][:10]
     needs = data.get("needs_reply")
     if isinstance(needs, str):
         needs = needs.strip().lower() in ("true", "yes", "1")
     due = data.get("due_date")
     due = str(due).strip() if due and str(due).strip().lower() not in ("null", "none") else None
-    options = data.get("reply_options") or []
-    if isinstance(options, str):
-        options = [options]
+    options = _as_list(data.get("reply_options"))
     options = [str(o).strip().rstrip(".")[:60] for o in options if str(o).strip()] if needs else []
     # Ideas must come from our side and carry no commitments the owner hasn't made.
     options = [o for o in options if not re.search(

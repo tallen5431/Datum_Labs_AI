@@ -116,19 +116,39 @@ details.fold>summary::-webkit-details-marker{display:none}
 </nav>
 <script>
 // One-tap copy: any button with data-copy="<element id>" copies that element's text.
-// Falls back to a hidden textarea when the Clipboard API is unavailable (plain-HTTP on a LAN).
+// Runs in the capture phase so a button inside a fold-out header still works (and doesn't
+// open or close the fold). Over plain HTTP (your Tailscale/LAN address) browsers hide the
+// Clipboard API, so it falls back to selecting a temporary text box and copying that.
+function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    return navigator.clipboard.writeText(text).then(() => true, () => legacyCopy(text));
+  }
+  return Promise.resolve(legacyCopy(text));
+}
+function legacyCopy(text) {
+  const t = document.createElement("textarea");
+  t.value = text; t.setAttribute("readonly", "");
+  t.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px";
+  document.body.appendChild(t);
+  t.focus(); t.select(); t.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch (_) { ok = false; }
+  t.remove();
+  return ok;
+}
 document.addEventListener("click", async (ev) => {
   const btn = ev.target.closest("[data-copy]"); if (!btn) return;
+  ev.preventDefault(); ev.stopPropagation();
   const el = document.getElementById(btn.dataset.copy); if (!el) return;
   const text = ("value" in el ? el.value : el.innerText).trim();
-  try { await navigator.clipboard.writeText(text); }
-  catch (_) { const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t);
-              t.select(); document.execCommand("copy"); t.remove(); }
-  const old = btn.textContent; btn.textContent = "✓ Copied"; setTimeout(() => btn.textContent = old, 1500);
-  if (btn.dataset.copiedUrl) {  // tell the AI log how much of the draft was kept
+  const ok = await copyText(text);
+  const old = btn.dataset.label || (btn.dataset.label = btn.textContent);
+  btn.textContent = ok ? "✓ Copied" : "Copy blocked: select the text instead";
+  setTimeout(() => btn.textContent = old, ok ? 1500 : 3000);
+  if (ok && btn.dataset.copiedUrl) {  // tell the AI log how much of the draft was kept
     fetch(btn.dataset.copiedUrl, {method: "POST", body: new URLSearchParams({body: text})}).catch(() => {});
   }
-});
+}, true);
 </script>
 <script>if("serviceWorker" in navigator){navigator.serviceWorker.register("{{ url_for('service_worker') }}")}</script>
 </body>
