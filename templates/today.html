@@ -1,32 +1,32 @@
 {% extends "base.html" %}
-{% block heading %}{{ greeting }}<div style="text-align:center;margin:20px 0 8px"><a class="muted" style="font-size:14px;text-decoration:underline" href="{{ url_for('ai_log_page') }}">AI quality log</a></div>
-{% endblock %}
+{% block heading %}{{ greeting }}{% endblock %}
 {% block content %}
-<div class="muted" style="margin:-4px 4px 12px">{{ today_label }}</div>
+<div class="muted date-line">{{ today_label }}</div>
 <div class="stats">
   <a href="{{ url_for('inbox') }}"><b class="{{ 'late' if waiting }}">{{ waiting|length }}</b><span>waiting on you</span></a>
-  <a href="{{ url_for('tasks') }}"><b class="{{ 'soon' if due }}">{{ due|length }}</b><span>due this week</span></a>
-  <a href="{{ url_for('inbox', view='all') }}"><b>{{ new|length }}</b><span>new today</span></a>
+  <a href="{{ url_for('tasks') }}"><b class="{{ 'soon' if due_count }}">{{ due_count }}</b><span>due this week</span></a>
+  <a href="{{ url_for('inbox', view='mail') }}"><b>{{ new|length }}</b><span>new today</span></a>
 </div>
 
-<div class="lbl">Reply next, longest wait first</div>
+<div class="lbl">Reply next <span class="muted">· longest wait first</span></div>
 {% for e in waiting[:6] %}
 <a class="card row" href="{{ url_for('email_view', email_id=e.id) }}">
-  <div class="top"><span class="from">{{ e.sender_name or e.sender_email }}</span><span class="{{ 'late' if e.received_at is overdue else '' }}" style="font-weight:600">{{ e.received_at|waiting }}</span></div>
+  <div class="top"><span class="from">{% if e.priority in ('urgent','high') %}<span class="pdot {{ e.priority }}"></span>{% endif %}{{ e|who }}</span><span class="{{ 'late' if e.received_at is overdue else 'wait' }}" style="font-weight:600">{{ e.received_at|waiting }}</span></div>
   <div class="subj">{{ e.subject }}</div>
-  <div class="sum">{{ e.summary or 'Summarizing…' }}</div>
+  <div class="sum clamp">{{ e.summary or 'Summarizing…' }}</div>
+  {% if e.due_date or e.attachments %}<div class="meta">{% if e.due_date %}<span class="soon">due {{ e.due_date|day }}</span>{% endif %}{% if e.attachments %}<span>📎 {{ e.attachments|length }}</span>{% endif %}</div>{% endif %}
 </a>
 {% else %}
-<div class="card muted">Nobody is waiting on you. 🎉</div>
+<div class="card empty-card">Nobody is waiting on you. 🎉</div>
 {% endfor %}
-{% if waiting|length > 6 %}<a class="btn" style="width:100%" href="{{ url_for('inbox') }}">See all {{ waiting|length }}</a>{% endif %}
+{% if waiting|length > 6 %}<a class="btn" style="width:100%;margin-bottom:10px" href="{{ url_for('inbox') }}">See all {{ waiting|length }}</a>{% endif %}
 
 {% if due %}
 <div class="lbl">Due soon</div>
 {% for e in due %}
 <a class="card row" href="{{ url_for('email_view', email_id=e.id) }}">
-  <div class="top"><span class="from">{{ (e.action_items[0] if e.action_items else e.subject) }}</span><span class="soon" style="font-weight:600">{{ e.due_date }}</span></div>
-  <div class="sum">{{ e.sender_name }} · {{ e.subject }}</div>
+  <div class="top"><span class="from">{{ (e.action_items[0] if e.action_items else e.subject) }}</span><span class="soon" style="font-weight:600;white-space:nowrap">{{ e.due_date|day }}</span></div>
+  <div class="sum">{{ e|who }} · {{ e.subject }}</div>
 </a>
 {% endfor %}
 {% endif %}
@@ -34,12 +34,14 @@
 {% set fyi = new | rejectattr('needs_reply') | list %}
 {% if fyi %}
 <div class="lbl">Also new today</div>
-{% for e in fyi[:5] %}
-<a class="card row {{ 'dim' if e.priority == 'low' }}" href="{{ url_for('email_view', email_id=e.id) }}">
-  <div class="top"><span class="from">{{ e.sender_name or e.sender_email }}</span><span>{{ e.received_at|localtime('%-I:%M %p') }}</span></div>
-  <div class="sum">{{ e.summary or e.subject }}</div>
-</a>
+<div class="card list">
+{% for e in fyi[:6] %}
+  <a class="li {{ 'dim' if e.priority == 'low' }}" href="{{ url_for('email_view', email_id=e.id) }}">
+    <div class="top"><span class="from">{{ e|who }}</span><span>{{ e.received_at|localtime('%-I:%M %p') }}</span></div>
+    <div class="sum clamp1">{{ e.summary or e.subject }}</div>
+  </a>
 {% endfor %}
+</div>
 {% endif %}
-<div style="text-align:center;margin:20px 0 8px"><a class="muted" style="font-size:14px;text-decoration:underline" href="{{ url_for('ai_log_page') }}">AI quality log</a></div>
+<div class="foot"><a href="{{ url_for('ai_log_page') }}">AI quality log</a></div>
 {% endblock %}

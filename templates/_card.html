@@ -2,7 +2,7 @@
 {% macro mail_card(e) %}
 <a class="card row {{ 'dim' if e.priority == 'low' }}" href="{{ url_for('email_view', email_id=e.id) }}">
   <div class="top">
-    <span class="from">{% if e.priority in ('urgent', 'high') %}<span class="pdot {{ e.priority }}" title="{{ e.priority }} priority"></span>{% endif %}{{ e.sender_name or e.sender_email }}</span>
+    <span class="from">{% if e.priority in ('urgent', 'high') %}<span class="pdot {{ e.priority }}" title="{{ e.priority }} priority"></span>{% endif %}{{ e|who }}</span>
     <span>{{ e.received_at|localtime('%b %-d') }}</span>
   </div>
   <div class="subj">{{ e.subject }}</div>
@@ -11,7 +11,7 @@
     {% if e.needs_reply and e.status == 'open' %}<span class="{{ 'late' if e.received_at is overdue else 'wait' }}">⏱ waiting {{ e.received_at|waiting }}</span>{% endif %}
     {% if e.replied_at %}<span>✓ you replied</span>{% endif %}
     {% if e.status == 'snoozed' and e.snoozed_until %}<span class="wait">💤 back {{ e.snoozed_until|localtime('%a %-I:%M %p') }}</span>{% endif %}
-    {% if e.due_date %}<span class="soon">due {{ e.due_date }}</span>{% endif %}
+    {% if e.due_date %}<span class="soon">due {{ e.due_date|day }}</span>{% endif %}
     {% if e.category %}<span>{{ e.category }}</span>{% endif %}
     {% if e.attachments %}<span>📎 {{ e.attachments|length }}</span>{% endif %}
     {% if e.folder and e.folder != 'INBOX' %}<span>in {{ e.folder }}</span>{% endif %}
@@ -24,7 +24,7 @@
 <details class="card fold-card {{ 'dim' if e.priority == 'low' }}" data-id="{{ e.id }}">
   <summary class="row">
     <div class="top">
-      <span class="from">{% if e.priority in ('urgent', 'high') %}<span class="pdot {{ e.priority }}"></span>{% endif %}{{ e.sender_name or e.sender_email }}</span>
+      <span class="from">{% if e.priority in ('urgent', 'high') %}<span class="pdot {{ e.priority }}"></span>{% endif %}{{ e|who }}</span>
       <span>{{ e.received_at|localtime('%b %-d') }}</span>
     </div>
     <div class="subj">{{ e.subject }}</div>

@@ -25,8 +25,8 @@ main{max-width:760px;margin:0 auto;padding:12px}
 .btn.primary{background:var(--brand);border-color:var(--brand);color:#fff}
 @media (prefers-color-scheme:dark){.btn.primary{color:#0f1318}}
 .btn.small{min-height:36px;padding:6px 10px;font-size:14px}
-.tabs{display:flex;gap:6px;overflow-x:auto;margin:4px 0 12px}
-.tabs a{padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:var(--card);white-space:nowrap;font-size:14px}
+.tabs{display:flex;gap:4px;overflow-x:auto;margin:4px 0 12px;scrollbar-width:none}
+.tabs a{padding:7px 8px;border-radius:999px;border:1px solid var(--line);background:var(--card);white-space:nowrap;font-size:13.5px;flex:1 0 auto;text-align:center}
 .tabs a.on{background:var(--brand);border-color:var(--brand);color:#fff}
 @media (prefers-color-scheme:dark){.tabs a.on{color:#0f1318}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
@@ -76,6 +76,18 @@ h2{font-size:17px;margin:0 0 8px}
 .chips button{border:1px solid var(--line);background:var(--bg);color:var(--text);border-radius:999px;padding:9px 14px;font:inherit;font-size:14px;cursor:pointer;min-height:40px;text-align:left}
 .chips button:hover{border-color:var(--brand)}
 .dim{opacity:.7}
+.date-line{margin:-2px 4px 12px;font-size:15px}
+.empty-card{color:var(--muted);text-align:center}
+.card.list{padding:4px 14px}
+.card.list .li{display:block;padding:10px 0;border-top:1px solid var(--line)}
+.card.list .li:first-child{border-top:0}
+.li .top{display:flex;justify-content:space-between;gap:8px;font-size:14px;color:var(--muted)}
+.li .from{font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.li .sum{color:var(--muted);font-size:15px}
+.clamp1{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.foot{text-align:center;margin:22px 0 8px;font-size:14px}.foot a{color:var(--muted);text-decoration:underline}
+.badge{display:inline-block;min-width:18px;padding:0 5px;border-radius:999px;background:var(--urgent);color:#fff;font-size:11px;font-weight:700;line-height:18px;margin-left:4px;vertical-align:1px}
+.tabs .n{opacity:.75;margin-left:4px}
 .refresh{font-size:20px;width:44px;min-height:44px;padding:0}
 .spin{animation:spin 1s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
 @media(prefers-reduced-motion:reduce){.spin{animation:none;opacity:.5}}
@@ -87,8 +99,8 @@ h2{font-size:17px;margin:0 0 8px}
 .group{margin:18px 4px 8px;font-size:14px;font-weight:600;color:var(--muted);display:flex;justify-content:space-between}
 details.fold>summary{cursor:pointer;list-style:none;padding:12px 14px;border:1px dashed var(--line);border-radius:14px;color:var(--muted);font-size:15px;margin-bottom:10px}
 details.fold>summary::-webkit-details-marker{display:none}
-.actionbar{position:sticky;bottom:calc(var(--navh) + env(safe-area-inset-bottom));z-index:4;display:flex;gap:8px;padding:10px;margin:0 -12px -12px;background:var(--bg);border-top:1px solid var(--line)}
-.actionbar>*{flex:1}.actionbar .btn,.actionbar select{width:100%}
+.actionbar{position:sticky;bottom:calc(var(--navh) + env(safe-area-inset-bottom));z-index:4;display:flex;gap:8px;padding:8px 12px;margin:0 -12px -12px;background:var(--bg);border-top:1px solid var(--line)}
+.actionbar>*{flex:1}.actionbar .btn,.actionbar select{width:100%;min-height:40px;padding:6px 10px}
 .links{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:10px;font-size:14px}
 .links button,.links a{background:none;border:0;padding:6px 0;color:var(--brand);font:inherit;cursor:pointer;min-height:36px}
 </style>
@@ -98,7 +110,7 @@ details.fold>summary::-webkit-details-marker{display:none}
   {% block back %}{% endblock %}
   <div style="flex:1;min-width:0">
     <h1>{% block heading %}Datum Labs{% endblock %}</h1>
-    <div class="sub">{% if not mail_configured %}Mail not connected — see README{% elif last_sync %}{{ 'Synced' if last_sync.ok else 'Sync failed' }} {{ last_sync.at|localtime('%a %-I:%M %p') }}{% if not last_sync.ok %} · tap ↻ for details{% endif %}{% else %}Not synced yet{% endif %}</div>
+    <div class="sub">{% if not mail_configured %}Mail not connected — see README{% elif last_sync %}{{ 'Synced' if last_sync.ok else 'Sync failed' }} {{ last_sync.at|ago }}{% if not last_sync.ok %} · tap ↻ for details{% endif %}{% else %}Not synced yet{% endif %}</div>
   </div>
   <form method="post" action="{{ url_for('sync') }}" onsubmit="this.querySelector('button').classList.add('spin')">
     <input type="hidden" name="next" value="{{ request.full_path }}">
@@ -111,7 +123,7 @@ details.fold>summary::-webkit-details-marker{display:none}
 </main>
 <nav class="bottom">
   <a href="{{ url_for('today') }}" class="{{ 'on' if request.endpoint == 'today' }}"><span class="ico">☀️</span>Today</a>
-  <a href="{{ url_for('inbox') }}" class="{{ 'on' if request.endpoint in ('inbox','email_view') }}"><span class="ico">✉️</span>Inbox</a>
+  <a href="{{ url_for('inbox') }}" class="{{ 'on' if request.endpoint in ('inbox','email_view') }}"><span class="ico">✉️</span>Inbox{% if attention_count %}<span class="badge" aria-label="{{ attention_count }} need you">{{ attention_count }}</span>{% endif %}</a>
   <a href="{{ url_for('tasks') }}" class="{{ 'on' if request.endpoint == 'tasks' }}"><span class="ico">✅</span>Tasks</a>
 </nav>
 <script>

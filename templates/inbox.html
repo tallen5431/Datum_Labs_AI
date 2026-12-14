@@ -3,10 +3,10 @@
 {% block heading %}Inbox{% endblock %}
 {% block content %}
 <div class="tabs">
-  <a href="?view=attention" class="{{ 'on' if view=='attention' }}">Needs you</a>
+  <a href="?view=attention" class="{{ 'on' if view=='attention' }}">Needs you{% if attention_count %}<span class="n">{{ attention_count }}</span>{% endif %}</a>
   <a href="?view=all" class="{{ 'on' if view=='all' }}">Open</a>
-  <a href="?view=mail" class="{{ 'on' if view=='mail' }}">All mail</a>
-  <a href="?view=snoozed" class="{{ 'on' if view=='snoozed' }}">Snoozed{% if snoozed_count %} · {{ snoozed_count }}{% endif %}</a>
+  <a href="?view=mail" class="{{ 'on' if view=='mail' }}">All</a>
+  <a href="?view=snoozed" class="{{ 'on' if view=='snoozed' }}">Snoozed{% if snoozed_count %}<span class="n">{{ snoozed_count }}</span>{% endif %}</a>
   <a href="?view=done" class="{{ 'on' if view=='done' }}">Done</a>
 </div>
 
@@ -39,7 +39,7 @@
   {% if reply %}<div class="group"><span>Waiting for your reply</span><span>{{ reply|length }}</span></div>{% for e in reply %}{{ mail_card(e) }}{% endfor %}{% endif %}
   {% if rest %}<div class="group"><span>For your information</span><span>{{ rest|length }}</span></div>{% for e in rest %}{{ mail_card(e) }}{% endfor %}{% endif %}
   {% if quiet %}
-  <details class="fold"><summary>Low priority, cold outreach and newsletters · {{ quiet|length }} ▾</summary>
+  <details class="fold"><summary>Low priority and sales pitches · {{ quiet|length }} ▾</summary>
     {% for e in quiet %}{{ mail_card(e) }}{% endfor %}
   </details>
   {% endif %}

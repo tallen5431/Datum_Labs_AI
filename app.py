@@ -29,6 +29,13 @@ from store import Store
 PAGE_SIZE = 50   # emails per page in All mail
 
 
+def attention(rows: list) -> list:
+    """Open emails that need you: a reply owed or high priority, never sales pitches."""
+    return [r for r in rows if not r.get("summary") or (
+        r.get("priority") != "low" and r.get("category") != "cold outreach"
+        and (r.get("needs_reply") or r.get("priority") in ("urgent", "high")))]
+
+
 def create_app(settings: Settings | None = None, store: Store | None = None,
                mail: MailClient | None = None, llm: OllamaClient | None = None,
                start_poller: bool | None = None) -> Flask:
@@ -65,6 +72,49 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         """'3h', '2d 4h' since the email arrived."""
         return wait_text(iso)
 
+    @app.template_filter("day")
+    def _day(iso_date: str) -> str:
+        """'2026-12-17' -> 'today', 'tomorrow', 'Thu Dec 17', or 'overdue · Mon Dec 14'."""
+        try:
+            d = dt.date.fromisoformat(str(iso_date)[:10])
+        except ValueError:
+            return iso_date or ""
+        delta = (d - dt.datetime.now().astimezone().date()).days
+        if delta == 0:
+            return "today"
+        if delta == 1:
+            return "tomorrow"
+        label = d.strftime("%a %b %-d")
+        return f"overdue · {label}" if delta < 0 else label
+
+    @app.template_filter("ago")
+    def _ago(iso: str) -> str:
+        """'just now', '5 min ago', '3h ago', else the time."""
+        try:
+            when = dt.datetime.fromisoformat(iso)
+        except (TypeError, ValueError):
+            return ""
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=dt.timezone.utc)
+        mins = int((dt.datetime.now(dt.timezone.utc) - when).total_seconds() // 60)
+        if mins < 1:
+            return "just now"
+        if mins < 60:
+            return f"{mins} min ago"
+        if mins < 12 * 60:
+            return f"{mins // 60}h ago"
+        return when.astimezone().strftime("%a %-I:%M %p")
+
+    @app.template_filter("who")
+    def _who(e: dict) -> str:
+        """A readable sender name: '~wanda' -> 'Wanda'; falls back to the address."""
+        if isinstance(e, str):
+            e = {"sender_name": e}
+        name = (e.get("sender_name") or "").strip().strip("~'\" ").strip()
+        if (not name or "@" in name) and e.get("sender_email"):
+            name = e["sender_email"].split("@")[0].replace(".", " ").replace("_", " ")
+        return name[:1].upper() + name[1:] if name.islower() else name
+
     @app.template_filter("filesize")
     def _filesize(n) -> str:
         n = int(n or 0)
@@ -95,16 +145,20 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
 
     @app.context_processor
     def _globals():
-        return {"last_sync": store.last_sync(), "mail_configured": settings.mail.configured}
+        return {"last_sync": store.last_sync(), "mail_configured": settings.mail.configured,
+                "attention_count": len(attention(store.inbox("open")))}
 
     # --- pages ---------------------------------------------------------------
     @app.get("/")
     def today():
         now = dt.datetime.now().astimezone()
+        waiting = store.waiting()
+        waiting_ids = {r["id"] for r in waiting}
         return render_template(
             "today.html",
-            waiting=store.waiting(),
-            due=store.due_soon(now.date()),
+            waiting=waiting,
+            due=[r for r in store.due_soon(now.date()) if r["id"] not in waiting_ids],
+            due_count=len(store.due_soon(now.date())),
             new=store.new_since(now - dt.timedelta(hours=24)),
             greeting="Good morning" if now.hour < 12 else "Good afternoon" if now.hour < 18 else "Good evening",
             today_label=now.strftime("%A, %B %-d"))
@@ -124,9 +178,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         else:
             rows = store.inbox("open")
             if view == "attention":
-                rows = [r for r in rows if not r.get("summary") or (
-                    r.get("priority") != "low" and r.get("category") != "cold outreach"
-                    and (r.get("needs_reply") or r.get("priority") in ("urgent", "high")))]
+                rows = attention(rows)
         return render_template("inbox.html", rows=rows, view=view,
                                snoozed_count=len(store.inbox("snoozed")))
 

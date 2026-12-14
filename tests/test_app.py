@@ -631,7 +631,7 @@ def test_cold_outreach_kept_out_of_needs_you_and_folded_in_all(ctx):
     needs = c.get("/inbox").get_data(as_text=True)
     assert "Need a quote" in needs and "We sell cables" not in needs
     every = c.get("/inbox?view=all").get_data(as_text=True)
-    assert "Waiting for your reply" in every and "cold outreach and newsletters · 1" in every
+    assert "Waiting for your reply" in every and "sales pitches · 1" in every
     assert every.index("Need a quote") < every.index("We sell cables")
 
 
@@ -875,3 +875,21 @@ def test_copy_buttons_are_not_blocked(ctx):
     app.config["POLLER"].sync_once()
     page = app.test_client().get(f"/email/{store.inbox()[0]['id']}").get_data(as_text=True)
     assert 'data-copy="full-email"' in page and "stopPropagation()\">" not in page
+
+
+def test_friendly_names_dates_and_waits(ctx):
+    from poller import wait_text
+    now = dt.datetime(2026, 12, 14, 12, 0, tzinfo=dt.timezone.utc)
+    assert wait_text("2026-12-14T11:20:00+00:00", now) == "40 min"
+    assert wait_text("2026-12-14T07:00:00+00:00", now) == "5h"
+    assert wait_text("2026-12-13T10:00:00+00:00", now) == "1 day"
+    assert wait_text("2026-11-24T10:00:00+00:00", now) == "20 days"
+    app = ctx[0]
+    who = app.jinja_env.filters["who"]
+    assert who({"sender_name": "~wanda", "sender_email": "w@x.com"}) == "Wanda"
+    assert who({"sender_name": "", "sender_email": "jane.doe@x.com"}) == "Jane doe"
+    assert who({"sender_name": "Cory McHattie"}) == "Cory McHattie"
+    day = app.jinja_env.filters["day"]
+    today = dt.datetime.now().astimezone().date()
+    assert day(today.isoformat()) == "today" and day((today + dt.timedelta(days=1)).isoformat()) == "tomorrow"
+    assert day((today - dt.timedelta(days=3)).isoformat()).startswith("overdue")

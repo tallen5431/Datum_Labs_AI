@@ -8,7 +8,7 @@
 {# 1. What it is #}
 <div class="card">
   <div class="top" style="display:flex;justify-content:space-between;gap:8px">
-    <span style="font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis">{% if e.priority in ('urgent','high') %}<span class="pdot {{ e.priority }}" title="{{ e.priority }} priority"></span>{% endif %}{{ e.sender_name or e.sender_email }}</span>
+    <span style="font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis">{% if e.priority in ('urgent','high') %}<span class="pdot {{ e.priority }}" title="{{ e.priority }} priority"></span>{% endif %}{{ e|who }}</span>
     <span class="muted" style="font-size:14px;white-space:nowrap">{{ e.received_at|localtime('%a %b %-d, %-I:%M %p') }}</span>
   </div>
   <div class="muted" style="font-size:13px">{{ e.sender_email }}{% if e.folder and e.folder != 'INBOX' %} · in {{ e.folder }}{% endif %}</div>
@@ -17,7 +17,7 @@
     {% if e.replied_at %}<span>✓ you replied {{ e.replied_at|localtime('%a %-I:%M %p') }}</span>{% endif %}
     {% if e.status == 'snoozed' and e.snoozed_until %}<span class="wait">💤 snoozed until {{ e.snoozed_until|localtime('%a %-I:%M %p') }}</span>{% endif %}
     {% if e.status == 'done' and not e.replied_at %}<span>✓ done</span>{% endif %}
-    {% if e.due_date %}<span class="soon">due {{ e.due_date }}</span>{% endif %}
+    {% if e.due_date %}<span class="soon">due {{ e.due_date|day }}</span>{% endif %}
     {% if e.priority %}<span>{{ e.priority }} priority</span>{% endif %}
     {% if e.category %}<span>{{ e.category }}</span>{% endif %}
   </div>

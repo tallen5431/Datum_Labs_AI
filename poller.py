@@ -213,9 +213,12 @@ def wait_text(received_at: str, now: Optional[dt.datetime] = None) -> str:
         return ""
     mins = max(0, int(((now or utcnow()) - then).total_seconds() // 60))
     if mins < 60:
-        return f"{mins}m"
+        return f"{mins} min"
     hours = mins // 60
-    return f"{hours}h" if hours < 24 else f"{hours // 24}d {hours % 24}h"
+    if hours < 24:
+        return f"{hours}h"
+    days = hours // 24
+    return "1 day" if days == 1 else f"{days} days"
 
 
 def _kind(category: Optional[str]) -> str:

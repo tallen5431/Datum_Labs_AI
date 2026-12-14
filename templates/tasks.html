@@ -4,7 +4,7 @@
 {% for t in tasks %}
 <a class="card row" href="{{ url_for('email_view', email_id=t.email_id) }}">
   <div class="subj">{{ t.task }}</div>
-  <div class="sum">{{ t.sender }} · {{ t.subject }}{% if t.due_date %} · <span class="p-high">due {{ t.due_date }}</span>{% endif %}</div>
+  <div class="sum">{{ t.sender|who }} · {{ t.subject }}{% if t.due_date %} · <span class="soon">due {{ t.due_date|day }}</span>{% endif %}</div>
 </a>
 {% else %}
 <div class="empty">No open tasks. Tasks are pulled out of your emails automatically.</div>
