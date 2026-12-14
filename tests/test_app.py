@@ -381,10 +381,10 @@ def test_digest_text_when_nothing_waiting(tmp_path):
 
 def test_reply_options_and_today_and_email_pages(ctx):
     app, store, mail, llm, sent = ctx
-    llm.triage["reply_options"] = ["Yes, quote by Wednesday", "Ask which model", "Decline", "extra"]
+    llm.triage["reply_options"] = ["Yes, send the quote", "Ask which model", "Decline", "extra"]
     app.config["POLLER"].sync_once()
     row = store.inbox()[0]
-    assert row["reply_options"] == ["Yes, quote by Wednesday", "Ask which model", "Decline"]
+    assert row["reply_options"] == ["Yes, send the quote", "Ask which model", "Decline"]
     c = app.test_client()
     today = c.get("/").get_data(as_text=True)
     assert "waiting on you" in today and "Need a quote" in today

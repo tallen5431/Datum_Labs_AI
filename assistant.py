@@ -180,11 +180,11 @@ def normalize_triage(data: Dict[str, Any]) -> Dict[str, Any]:
     options = data.get("reply_options") or []
     if isinstance(options, str):
         options = [options]
-    options = [str(o).strip().rstrip(".")[:60] for o in options if str(o).strip()][:3] if needs else []
+    options = [str(o).strip().rstrip(".")[:60] for o in options if str(o).strip()] if needs else []
     # Ideas must come from our side and carry no commitments the owner hasn't made.
     options = [o for o in options if not re.search(
         r"(?i)\b(please send|send (me|us) your|your quote|by (mon|tues|wednes|thurs|fri|satur|sun)day|"
-        r"by (tomorrow|next week|the end of)|\$\s?\d)", o)]
+        r"by (tomorrow|next week|the end of))|\$\s?\d", o)][:3]
     if category in ("cold outreach", "newsletter", "spam"):
         due = None  # a sales pitch's "within 3 days" is not our deadline
     return {"summary": str(data.get("summary") or "").strip(), "priority": priority,
