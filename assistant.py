@@ -72,8 +72,12 @@ def _email_text(e: Dict[str, Any]) -> str:
     if e.get("known_contact") is not None:
         history = ("History: we have emailed this sender before.\n" if e["known_contact"]
                    else "History: we have never emailed this sender.\n")
+    files = ""
+    if e.get("attachments"):
+        names = ", ".join(a.get("name", "") for a in e["attachments"][:8])
+        files = f"Attachments ({len(e['attachments'])}): {names}\n"
     return (f"From: {e.get('sender_name')} <{e.get('sender_email')}>\n"
-            f"Date: {e.get('received_at')}\nSubject: {e.get('subject')}\n{history}\n"
+            f"Date: {e.get('received_at')}\nSubject: {e.get('subject')}\n{history}{files}\n"
             f"{(e.get('body') or '')[:8000]}")
 
 

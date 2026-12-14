@@ -76,10 +76,12 @@ MIGRATIONS = {
     "replied_at": "TEXT",             # ISO 8601 UTC, from the Sent folder
     "triage_version": "INTEGER DEFAULT 1",   # assistant.PROMPT_VERSION that wrote the summary
     "superseded_by": "INTEGER",       # id of a newer email in the same conversation
+    "attachments": "TEXT",            # JSON list of {i, name, type, size}; NULL = not checked yet
+    "history": "INTEGER DEFAULT 0",   # 1 = older mail imported for All mail only (no AI, no alerts)
 }
 
 PRIORITY_ORDER = {"urgent": 0, "high": 1, "normal": 2, "low": 3}
-_JSON_LISTS = ("action_items", "reply_options")
+_JSON_LISTS = ("action_items", "reply_options", "attachments")
 
 
 def utcnow() -> dt.datetime:
@@ -126,6 +128,8 @@ class Store:
         d = dict(r)
         for key in _JSON_LISTS:
             if key in d:
+                if key == "attachments" and d[key] is None:
+                    continue  # not checked yet
                 try:
                     d[key] = json.loads(d[key] or "[]")
                 except json.JSONDecodeError:
@@ -137,15 +141,20 @@ class Store:
         with self._lock:
             return {r[0] for r in self._conn.execute("SELECT message_id FROM emails")}
 
-    def add_email(self, item) -> Optional[int]:
+    def set_attachments(self, email_id: int, attachments: list) -> None:
+        self._exec("UPDATE emails SET attachments=? WHERE id=?", (json.dumps(attachments), email_id))
+
+    def add_email(self, item, history: bool = False) -> Optional[int]:
         cur = self._exec(
             """INSERT OR IGNORE INTO emails
                (message_id, uid, subject, sender_name, sender_email, recipients, cc,
-                received_at, body, refs, folder)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
+                received_at, body, refs, folder, attachments, history, status)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (item.message_id, item.uid, item.subject, item.sender_name, item.sender_email,
              item.to, item.cc, item.date, item.body, item.references,
-             getattr(item, "folder", "INBOX") or "INBOX"))
+             getattr(item, "folder", "INBOX") or "INBOX",
+             None if getattr(item, "attachments", None) is None else json.dumps(item.attachments),
+             1 if history else 0, "done" if history else "open"))
         return cur.lastrowid if cur.rowcount else None
 
     def set_triage(self, email_id: int, triage: Dict[str, Any]) -> None:
@@ -260,7 +269,7 @@ class Store:
     def untriaged(self, limit: int = 20, version: int = 1) -> List[Dict[str, Any]]:
         """Never-summarized emails first, then open ones summarized by older prompts."""
         return [self.with_history(r) for r in self._rows(
-            """SELECT * FROM emails WHERE summary IS NULL
+            """SELECT * FROM emails WHERE (summary IS NULL AND COALESCE(history, 0) = 0)
                OR (status != 'done' AND COALESCE(triage_version, 1) < ?)
                ORDER BY summary IS NOT NULL, received_at DESC LIMIT ?""", (version, limit))]
 

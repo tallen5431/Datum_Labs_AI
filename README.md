@@ -61,8 +61,23 @@ If the app is reachable from outside your LAN or tailnet, set `DATUM_AUTH_USER` 
 ## Finding any email
 
 **Inbox → All mail** lists every email, newest first, whatever its status, with a search box
-(name, subject or any words in the email). Tap an email to open it in place: the summary,
+(name, subject or any words in the email). Besides the last `MAIL_LOOKBACK_DAYS`, it fills in
+older mail (`MAIL_HISTORY_DAYS`, default a year, plus the `Archive` folder) a batch at a time
+in the background. Older mail gets no AI summary or alerts until you tap **✨ Summarize**. Tap an email to open it in place: the summary,
 to-dos and the full original, with **Copy email** and **Copy summary** buttons.
+
+## Photos and files
+
+Attachments are listed on each email, with photos shown as thumbnails (tap for full size).
+Each file is fetched from Zoho the first time you open it, then kept in `attachments/` next to
+the database. Only photos and PDFs open in the browser; anything else downloads.
+
+## Private notifications
+
+By default (`NOTIFY_DETAILS=private`), push alerts say only things like "New high-priority
+email · Quote/sales" or "Someone has waited 2d 4h for a reply", so no client names, subjects or
+summaries pass through the ntfy server. Tap the alert to see the details in the app. Set
+`NOTIFY_DETAILS=full` to include them.
 
 ## Checking how well the local model is doing
 

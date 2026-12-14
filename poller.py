@@ -77,6 +77,7 @@ class Poller:
             triaged = self.triage_pending()
             self.remind_overdue()
             self.maybe_send_digest(now)
+            self.import_history()
             msg = f"{fetched} new, {triaged} summarized"
             if problems:
                 msg += " (" + "; ".join(problems) + ")"
@@ -99,21 +100,56 @@ class Poller:
             if (not row.get("notified") and row.get("status") == "open"
                     and _age(row) <= ALERT_MAX_AGE
                     and notify.should_notify(result["priority"], self.settings.notify_min_priority)):
-                notify.send(self.settings.ntfy_url,
-                            f"[{result['priority'].upper()}] {row['sender_name']}: {row['subject']}",
-                            result["summary"] or row["subject"], result["priority"],
+                if self.settings.notify_details:
+                    title = f"[{result['priority'].upper()}] {row['sender_name']}: {row['subject']}"
+                    body = result["summary"] or row["subject"]
+                else:  # nothing about the client leaves your network
+                    title = f"New {result['priority']}-priority email"
+                    body = f"{_kind(result.get('category'))} · tap to open"
+                notify.send(self.settings.ntfy_url, title, body, result["priority"],
                             click_url=self._link(f"/email/{row['id']}"), token=self.settings.ntfy_token)
                 self.store.mark_notified(row["id"])
         return done
+
+    HISTORY_BATCH = 40    # older emails per folder per sync, so a big mailbox fills in gradually
+
+    def import_history(self) -> int:
+        """Bring older mail into All mail, a batch at a time: no AI, no alerts, marked done."""
+        ms = self.settings.mail
+        if ms.history_days <= ms.lookback_days:
+            return 0
+        added = 0
+        for folder in dict.fromkeys((*ms.folders, *ms.history_folders)):
+            key = f"history_done:{folder}"
+            if self.store.get_kv(key) == str(ms.history_days):
+                continue
+            try:
+                known = self.store.known_message_ids()
+                items = self.mail.fetch_history(known, folder, self.HISTORY_BATCH)
+            except Exception as exc:  # a missing Archive folder is fine
+                logger.info("History import skipped %s: %s", folder, exc)
+                self.store.set_kv(key, str(ms.history_days))
+                continue
+            for item in items:
+                if self.store.add_email(item, history=True):
+                    added += 1
+            if len(items) < self.HISTORY_BATCH:
+                self.store.set_kv(key, str(ms.history_days))
+        if added:
+            logger.info("Added %d older emails to All mail", added)
+        return added
 
     def remind_overdue(self) -> int:
         """Push a nudge for each reply owed longer than REPLY_REMIND_HOURS (once each)."""
         rows = self.store.overdue_replies(self.settings.reply_remind_hours, REMIND_MAX_DAYS)
         for row in rows:
-            notify.send(self.settings.ntfy_url,
-                        f"Still waiting on you: {row['sender_name']}",
-                        f"{row['subject']}\n{row.get('summary') or ''}".strip(),
-                        "high", click_url=self._link(f"/email/{row['id']}"),
+            if self.settings.notify_details:
+                title = f"Still waiting on you: {row['sender_name']}"
+                body = f"{row['subject']}\n{row.get('summary') or ''}".strip()
+            else:
+                title = f"Someone has waited {wait_text(row['received_at'])} for a reply"
+                body = f"{_kind(row.get('category'))} · tap to open"
+            notify.send(self.settings.ntfy_url, title, body, "high", click_url=self._link(f"/email/{row['id']}"),
                         token=self.settings.ntfy_token)
             self.store.mark_reminded(row["id"])
         return len(rows)
@@ -137,7 +173,7 @@ class Poller:
         today = local.date().isoformat()
         if self.store.get_kv("digest_sent") == today:
             return False
-        title, body = build_digest(self.store, local)
+        title, body = build_digest(self.store, local, self.settings.notify_details)
         notify.send(self.settings.ntfy_url, title, body, "normal",
                     click_url=self._link("/"), token=self.settings.ntfy_token)
         self.store.set_kv("digest_sent", today)
@@ -182,13 +218,24 @@ def wait_text(received_at: str, now: Optional[dt.datetime] = None) -> str:
     return f"{hours}h" if hours < 24 else f"{hours // 24}d {hours % 24}h"
 
 
-def build_digest(store: Store, local_now: dt.datetime) -> tuple:
+def _kind(category: Optional[str]) -> str:
+    return (category or "email").capitalize()
+
+
+def build_digest(store: Store, local_now: dt.datetime, details: bool = True) -> tuple:
     waiting = store.waiting()
     due = store.due_soon(local_now.date())
     new = store.new_since(local_now - dt.timedelta(hours=24))
     title = (f"Good morning: {len(waiting)} waiting on you" if waiting
              else "Good morning: nobody is waiting on you")
     lines = []
+    if not details:  # counts only: nothing about the client leaves your network
+        if waiting:
+            lines.append(f"Longest wait: {wait_text(waiting[0]['received_at'])}.")
+        if due:
+            lines.append(f"{len(due)} due soon.")
+        lines.append(f"{len(new)} new in the last 24 hours.")
+        return title, "\n".join(lines)
     for r in waiting[:3]:
         lines.append(f"• {r['sender_name']} ({wait_text(r['received_at'])}): {r['subject']}")
     if len(waiting) > 3:

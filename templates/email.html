@@ -26,9 +26,28 @@
   {% if e.action_items %}<ul class="tasks" style="margin-top:10px">{% for t in e.action_items %}<li>{{ t }}</li>{% endfor %}</ul>{% endif %}
   <div class="links">
     <button type="button" data-copy="summary-text">Copy summary</button>
-    <form method="post" action="{{ url_for('retriage', email_id=e.id) }}" onsubmit="this.querySelector('button').textContent='Summarizing…'"><button>Summarize again</button></form>
+    <form method="post" action="{{ url_for('retriage', email_id=e.id) }}" onsubmit="this.querySelector('button').textContent='Summarizing…'"><button>{{ 'Summarize again' if e.summary else '✨ Summarize' }}</button></form>
   </div>
 </div>
+
+{# Photos and files that came with the email #}
+{% if e.attachments %}
+{% set images = e.attachments | selectattr('type', 'match', '^image/(?!svg)') | list %}
+{% set others = e.attachments | rejectattr('type', 'match', '^image/(?!svg)') | list %}
+<div class="card">
+  <h2 style="margin:0 0 10px">📎 {{ e.attachments|length }} attachment{{ 's' if e.attachments|length != 1 }}</h2>
+  {% if images %}
+  <div class="thumbs">
+    {% for a in images %}<a href="{{ url_for('attachment', email_id=e.id, index=a.i) }}" target="_blank" rel="noopener"><img src="{{ url_for('attachment', email_id=e.id, index=a.i) }}" alt="{{ a.name }}" loading="lazy"></a>{% endfor %}
+  </div>
+  {% endif %}
+  {% for a in others %}
+  <a class="file" href="{{ url_for('attachment', email_id=e.id, index=a.i) }}" target="_blank" rel="noopener">
+    <span>{{ '📄' if a.type == 'application/pdf' else '📎' }} {{ a.name }}</span><span class="meta">{{ a.size|filesize }}</span>
+  </a>
+  {% endfor %}
+</div>
+{% endif %}
 
 {# 2. Reply: the main job for most emails, so it comes before the email itself #}
 {% macro reply_body() %}

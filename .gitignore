@@ -5,3 +5,4 @@ __pycache__/
 *.db-journal
 .env
 .pytest_cache/
+attachments/

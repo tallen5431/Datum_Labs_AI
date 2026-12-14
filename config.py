@@ -83,6 +83,8 @@ class MailSettings:
     drafts_folder: str = "Drafts"
     lookback_days: int = 30
     max_per_sync: int = 50
+    history_days: int = 365          # older mail shown in All mail (no AI); 0 = off
+    history_folders: tuple = ("Archive",)   # extra folders to include in All mail
 
     @property
     def configured(self) -> bool:
@@ -100,6 +102,7 @@ class Settings:
     poll_minutes: int = 5
     ntfy_url: str = ""          # e.g. https://ntfy.sh/datum-labs-<random>
     ntfy_token: str = ""
+    notify_details: bool = False    # False: alerts carry no names, subjects or summaries
     notify_min_priority: str = "high"   # urgent | high | normal
     reply_remind_hours: int = 24        # nudge when someone has waited this long
     digest_time: str = "07:30"          # local time of the morning summary; "" = off
@@ -144,6 +147,7 @@ def load_settings() -> Settings:
         poll_minutes=max(1, _int("POLL_MINUTES", 5)),
         ntfy_url=os.getenv("NTFY_URL", "").strip(),
         ntfy_token=os.getenv("NTFY_TOKEN", "").strip(),
+        notify_details=os.getenv("NOTIFY_DETAILS", "private").strip().lower() in ("full", "1", "true", "yes"),
         notify_min_priority=os.getenv("NOTIFY_MIN_PRIORITY", "high").strip().lower(),
         digest_time=os.getenv("DIGEST_TIME", "07:30").strip(),
         digest_days=os.getenv("DIGEST_DAYS", "mon-fri").strip().lower(),
@@ -164,5 +168,7 @@ def load_settings() -> Settings:
             drafts_folder=os.getenv("MAIL_DRAFTS_FOLDER", "Drafts"),
             lookback_days=max(1, _int("MAIL_LOOKBACK_DAYS", 30)),
             max_per_sync=max(1, _int("MAIL_MAX_PER_SYNC", 50)),
+            history_days=max(0, _int("MAIL_HISTORY_DAYS", 365)),
+            history_folders=_list("MAIL_HISTORY_FOLDERS", "Archive"),
         ),
     )

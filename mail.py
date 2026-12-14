@@ -37,6 +37,7 @@ class MailItem:
     body: str
     references: str = ""
     folder: str = "INBOX"
+    attachments: Optional[list] = None   # [{"i", "name", "type", "size"}]
 
 
 def _decode(value: Optional[str]) -> str:
@@ -79,6 +80,40 @@ def extract_body(msg: Message) -> str:
     return body[:MAX_BODY_CHARS]
 
 
+def _leaf_parts(msg: Message) -> List[Message]:
+    return [p for p in (msg.walk() if msg.is_multipart() else [msg])
+            if p.get_content_maintype() != "multipart"]
+
+
+def _is_attachment(part: Message) -> bool:
+    if part.get_filename():
+        return True
+    disp = (part.get("Content-Disposition") or "").lower()
+    if disp.startswith("attachment"):
+        return True
+    # Photos pasted into an email (inline images) count too; the text body doesn't.
+    return part.get_content_maintype() in ("image", "application", "video", "audio")
+
+
+def list_attachments(msg: Message) -> List[dict]:
+    """Files and photos in a message: name, type and size, by position."""
+    out = []
+    for i, part in enumerate(_leaf_parts(msg)):
+        if not _is_attachment(part):
+            continue
+        payload = part.get_payload(decode=True) or b""
+        name = _decode(part.get_filename()) or f"{part.get_content_maintype()}-{i}"
+        out.append({"i": i, "name": name[:120], "type": part.get_content_type(), "size": len(payload)})
+    return out
+
+
+def get_attachments(raw: bytes) -> List[tuple]:
+    """(info, bytes) for every attachment in a raw message."""
+    msg = email.message_from_bytes(raw)
+    parts = _leaf_parts(msg)
+    return [(a, parts[a["i"]].get_payload(decode=True) or b"") for a in list_attachments(msg)]
+
+
 def _iso_date(raw: Optional[str]) -> str:
     try:
         d = parsedate_to_datetime(raw) if raw else None
@@ -107,6 +142,7 @@ def parse_message(uid: str, raw: bytes, folder: str = "INBOX") -> MailItem:
         body=extract_body(msg),
         references=" ".join(filter(None, [(msg.get("References") or "").strip(), message_id])),
         folder=folder,
+        attachments=list_attachments(msg),
     )
 
 
@@ -173,6 +209,63 @@ class MailClient:
         finally:
             self._logout(conn)
         return items
+
+    def fetch_history(self, skip_message_ids: set, folder: str, limit: int = 100) -> List[MailItem]:
+        """Older messages (history_days back, before the normal lookback window), newest
+        first, not already known. Used to fill All mail; nothing here is summarized."""
+        if self.s.history_days <= self.s.lookback_days:
+            return []
+        today = dt.date.today()
+        since = (today - dt.timedelta(days=self.s.history_days)).strftime("%d-%b-%Y")
+        conn = self._connect()
+        items: List[MailItem] = []
+        try:
+            typ, _ = conn.select(_quote(folder), readonly=True)
+            if typ != "OK":
+                raise RuntimeError(f"No folder named {folder!r}")
+            typ, data = conn.uid("search", None, "SINCE", since, "BEFORE", self._since())
+            uids = [u.decode() for u in (data[0] or b"").split()] if typ == "OK" else []
+            # Which of these do we already have? Ask for every Message-ID in a few requests.
+            new_uids = []
+            for start in range(0, len(uids), 400):
+                chunk = uids[start:start + 400]
+                typ, data = conn.uid("fetch", ",".join(chunk), "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+                for part in data or []:
+                    if not (isinstance(part, tuple) and len(part) > 1):
+                        continue
+                    m = re.search(rb"UID (\d+)", part[0])
+                    if not m:
+                        continue
+                    uid = m.group(1).decode()
+                    mid = (email.message_from_bytes(part[1]).get("Message-ID") or "").strip()
+                    if (mid or f"<uid-{uid}@local>") not in skip_message_ids:
+                        new_uids.append(uid)
+            for uid in sorted(new_uids, key=int, reverse=True)[:limit]:
+                typ, msg_data = conn.uid("fetch", uid, "(BODY.PEEK[])")
+                if typ == "OK" and msg_data and isinstance(msg_data[0], tuple):
+                    items.append(parse_message(uid, msg_data[0][1], folder))
+        finally:
+            self._logout(conn)
+        return items
+
+    def fetch_raw(self, folder: str, uid: str, message_id: str = "") -> bytes:
+        """One whole message, for its attachments. Checks it is still the same email."""
+        conn = self._connect()
+        try:
+            typ, _ = conn.select(_quote(folder), readonly=True)
+            if typ != "OK":
+                raise RuntimeError(f"No folder named {folder!r}")
+            typ, data = conn.uid("fetch", str(uid), "(BODY.PEEK[])")
+            if typ != "OK" or not data or not isinstance(data[0], tuple):
+                raise RuntimeError("That email is no longer in Zoho (moved or deleted?)")
+            raw = data[0][1]
+            if message_id and not message_id.startswith("<uid-"):
+                found = (email.message_from_bytes(raw).get("Message-ID") or "").strip()
+                if found and found != message_id:
+                    raise RuntimeError("That email has moved in Zoho; open it there instead")
+            return raw
+        finally:
+            self._logout(conn)
 
     def fetch_sent(self) -> List[dict]:
         """Headers of what you sent recently, to tell which emails you have answered."""

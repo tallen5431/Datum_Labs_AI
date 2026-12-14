@@ -84,6 +84,16 @@ class FakeMail:
     def fetch_sent(self):
         return list(self.sent)
 
+    history = ()
+    raw_by_uid = {}
+
+    def fetch_history(self, skip, folder, limit=100):
+        items = [parse_message(f"{folder}-h{i}", r, folder) for i, r in enumerate(self.history)]
+        return [i for i in items if i.message_id not in skip][:limit]
+
+    def fetch_raw(self, folder, uid, message_id=""):
+        return self.raw_by_uid[uid]
+
     def save_draft(self, original, body):
         self.drafts.append((original["subject"], body))
 
@@ -92,7 +102,7 @@ class FakeMail:
 def ctx(tmp_path, monkeypatch):
     sent = []
     monkeypatch.setattr(notify, "send", lambda *a, **k: sent.append(a) or True)
-    settings = Settings(db_path=str(tmp_path / "t.db"), ntfy_url="https://ntfy.example/x",
+    settings = Settings(db_path=str(tmp_path / "t.db"), ntfy_url="https://ntfy.example/x", notify_details=True,
                         mail=MailSettings(host="imap.test", user="u", password="p"))
     store = Store(settings.db_path)
     mail = FakeMail([raw_email()])
@@ -431,7 +441,7 @@ class FakeIMAP:
         out = []
         for u in uids.split(","):
             raw = msgs[int(u) - 1]
-            out += [(f"{u} (BODY[] {{{len(raw)}}}".encode(), raw), b")"]
+            out += [(f"{u} (UID {u} BODY[] {{{len(raw)}}}".encode(), raw), b")"]
         return "OK", out
 
     def append(self, folder, flags, date, raw):
@@ -751,3 +761,85 @@ def test_all_mail_lists_everything_searches_and_serves_text(ctx):
     txt = c.get(f"/email/{done_id}.txt")
     assert txt.mimetype == "text/plain" and "Subject: Probe cables" in txt.get_data(as_text=True)
     assert "We make harnesses" in txt.get_data(as_text=True)
+
+
+
+def test_private_alerts_carry_no_client_details(ctx):
+    app, store, mail, llm, sent = ctx
+    app.config["SETTINGS"].notify_details = False
+    poller = app.config["POLLER"]
+    poller.sync_once(dt.datetime(2026, 12, 13, 6, 0).astimezone())   # Sunday: no digest
+    store.set_triage(store.inbox()[0]["id"], {**llm.triage, "version": PROMPT_VERSION})
+    poller.remind_overdue()
+    title, body = build_digest(store, dt.datetime(2026, 12, 14, 8, 0).astimezone(), details=False)
+    texts = [a[1] + " " + a[2] for a in sent] + [title + " " + body]
+    assert sent and all("Jane" not in t and "quote" not in t.lower().replace("quote/sales", "") for t in texts)
+    assert any("waiting on you" in t for t in texts)
+
+
+
+def raw_with_photo(mid="<photo@x>"):
+    m = EmailMessage()
+    m["From"] = "Chroe <chroe@x.com>"; m["To"] = "owner@datum.test"
+    m["Subject"] = "Part quote (2 photos)"; m["Date"] = ago(hours=30); m["Message-ID"] = mid
+    m.set_content("Photos attached.")
+    m.add_attachment(b"\x89PNG\r\n\x1a\nfakepng", maintype="image", subtype="png", filename="cap.png")
+    m.add_attachment(b"%PDF-1.4 drawing", maintype="application", subtype="pdf", filename="drawing.pdf")
+    m.add_attachment(b"<script>alert(1)</script>", maintype="text", subtype="html", filename="evil.html")
+    return m.as_bytes()
+
+
+def test_attachments_listed_shown_and_served_safely(ctx, tmp_path):
+    app, store, mail, llm, sent = ctx
+    mail.raws = [raw_with_photo()]
+    app.config["POLLER"].sync_once()
+    row = store.inbox()[0]
+    assert [a["name"] for a in row["attachments"]] == ["cap.png", "drawing.pdf", "evil.html"]
+    mail.raw_by_uid = {row["uid"]: raw_with_photo()}
+    c = app.test_client()
+    page = c.get(f"/email/{row['id']}").get_data(as_text=True)
+    assert "3 attachments" in page and "<img" in page and "drawing.pdf" in page
+    img = c.get(f"/email/{row['id']}/file/{row['attachments'][0]['i']}")
+    assert img.mimetype == "image/png" and img.data.startswith(b"\x89PNG")
+    html = c.get(f"/email/{row['id']}/file/{row['attachments'][2]['i']}")
+    assert html.mimetype == "application/octet-stream" and "attachment" in html.headers["Content-Disposition"]
+    assert html.headers["X-Content-Type-Options"] == "nosniff"
+    # Served from the disk cache afterwards, even if Zoho can't be reached.
+    mail.raw_by_uid = {}
+    assert c.get(f"/email/{row['id']}/file/{row['attachments'][1]['i']}").status_code == 200
+
+
+def test_older_emails_get_their_attachments_checked_on_open(ctx):
+    app, store, mail, llm, sent = ctx
+    app.config["POLLER"].sync_once()
+    row = store.inbox()[0]
+    store._exec("UPDATE emails SET attachments=NULL WHERE id=?", (row["id"],))
+    assert store.get(row["id"])["attachments"] is None
+    mail.raw_by_uid = {row["uid"]: raw_with_photo(mid=row["message_id"])}
+    assert "3 attachments" in app.test_client().get(f"/email/{row['id']}").get_data(as_text=True)
+    assert len(store.get(row["id"])["attachments"]) == 3
+
+
+def test_history_import_fills_all_mail_quietly(ctx):
+    app, store, mail, llm, sent = ctx
+    mail.history = [raw_email(subject=f"Old order {i}", mid=f"<old{i}@x>", date=ago(days=90 + i)) for i in range(3)]
+    poller = app.config["POLLER"]
+    poller.sync_once()
+    sent.clear()
+    olds = store.all_mail("Old order")
+    assert len(olds) == 3 and all(r["status"] == "done" and r["history"] and not r["summary"] for r in olds)
+    assert store.untriaged(version=PROMPT_VERSION) == []         # no AI spent on old mail
+    assert all("Old order" not in r["subject"] for r in store.inbox())
+    poller.sync_once()
+    assert len(store.all_mail("Old order")) == 3 and not [a for a in sent if "Old order" in a[1]]
+    page = app.test_client().get("/inbox?view=mail&q=Old").get_data(as_text=True)
+    assert "Older email, not summarized" in page and "✨ Summarize" in page
+
+
+def test_mail_client_history_skips_known(tmp_path):
+    from mail import MailClient
+    box = FakeIMAP({"Archive": [raw_email(mid="<a@x>"), raw_email(mid="<b@x>", subject="Second")]})
+    mc = MailClient(MailSettings(host="h", user="u", password="p", history_days=365, lookback_days=30),
+                    imap_factory=lambda h, p: box)
+    items = mc.fetch_history({"<a@x>"}, "Archive")
+    assert [i.message_id for i in items] == ["<b@x>"]

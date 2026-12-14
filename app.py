@@ -12,15 +12,16 @@ import datetime as dt
 import difflib
 import hmac
 import os
+import threading
 
-from flask import (Flask, Response, abort, flash, redirect, render_template, request,
+from flask import (Flask, Response, abort, flash, redirect, render_template, request, send_file,
                    url_for)
 
 import ai_test
 from ai_report import format_report, summary_line
 from assistant import DEFAULT_REPLY_OPTIONS, draft_reply, triage
 from config import Settings, load_settings, logger
-from mail import MailClient
+from mail import MailClient, get_attachments
 from ollama_client import OllamaClient
 from poller import Poller, wait_text
 from store import Store
@@ -63,6 +64,16 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
     def _waiting(iso: str) -> str:
         """'3h', '2d 4h' since the email arrived."""
         return wait_text(iso)
+
+    @app.template_filter("filesize")
+    def _filesize(n) -> str:
+        n = int(n or 0)
+        return f"{n / 1048576:.1f} MB" if n >= 1048576 else f"{max(1, round(n / 1024))} KB"
+
+    @app.template_test("match")
+    def _match(value, pattern) -> bool:
+        import re
+        return bool(re.match(pattern, value or ""))
 
     @app.template_filter("localtime")
     def _localtime(iso: str, fmt: str = "%a %b %-d, %-I:%M %p") -> str:
@@ -119,6 +130,54 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         return render_template("inbox.html", rows=rows, view=view,
                                snoozed_count=len(store.inbox("snoozed")))
 
+    # --- attachments: listed from the email, fetched from Zoho once, then kept on disk ---
+    files_dir = os.path.join(os.path.dirname(os.path.abspath(settings.db_path)), "attachments")
+    files_lock = threading.Lock()
+
+    def cache_files(row: dict) -> list:
+        """Fetch the email from Zoho, save its attachments, return their list."""
+        raw = mail.fetch_raw(row.get("folder") or "INBOX", row["uid"], row.get("message_id") or "")
+        folder = os.path.join(files_dir, str(row["id"]))
+        os.makedirs(folder, exist_ok=True)
+        infos = []
+        for info, data in get_attachments(raw):
+            with open(os.path.join(folder, str(info["i"])), "wb") as f:
+                f.write(data)
+            infos.append(info)
+        store.set_attachments(row["id"], infos)
+        return infos
+
+    def ensure_attachments(row: dict) -> dict:
+        """Emails stored before attachments were tracked get checked the first time they're opened."""
+        if row.get("attachments") is None and settings.mail.configured and row.get("uid"):
+            try:
+                with files_lock:
+                    row["attachments"] = cache_files(row)
+            except Exception as exc:
+                logger.warning("Could not check attachments for email %s: %s", row["id"], exc)
+        return row
+
+    @app.get("/email/<int:email_id>/file/<int:index>")
+    def attachment(email_id: int, index: int):
+        row = store.get(email_id) or abort(404)
+        info = next((a for a in row.get("attachments") or [] if a["i"] == index), None) or abort(404)
+        path = os.path.join(files_dir, str(email_id), str(index))
+        if not os.path.exists(path):
+            try:
+                with files_lock:
+                    if not os.path.exists(path):
+                        cache_files(row)
+            except Exception as exc:
+                return Response(f"Could not get this file from Zoho: {exc}", 502, {"Content-Type": "text/plain"})
+        ctype = info.get("type") or "application/octet-stream"
+        inline = ctype.startswith("image/") and ctype != "image/svg+xml" or ctype == "application/pdf"
+        resp = send_file(path, mimetype=ctype if inline else "application/octet-stream",
+                         as_attachment=not inline, download_name=info.get("name") or f"file-{index}",
+                         max_age=86400)
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        resp.headers["Content-Security-Policy"] = "sandbox"
+        return resp
+
     @app.get("/email/<int:email_id>.txt")
     def email_text(email_id: int):
         """The whole email as plain text, for copy and paste (used by All mail)."""
@@ -130,7 +189,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
 
     @app.get("/email/<int:email_id>")
     def email_view(email_id: int):
-        row = store.get(email_id) or abort(404)
+        row = ensure_attachments(store.get(email_id) or abort(404))
         options = row.get("reply_options") or (DEFAULT_REPLY_OPTIONS if row.get("needs_reply") else [])
         return render_template("email.html", e=row, options=options)
 

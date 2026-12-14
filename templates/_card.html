@@ -13,6 +13,7 @@
     {% if e.status == 'snoozed' and e.snoozed_until %}<span class="wait">💤 back {{ e.snoozed_until|localtime('%a %-I:%M %p') }}</span>{% endif %}
     {% if e.due_date %}<span class="soon">due {{ e.due_date }}</span>{% endif %}
     {% if e.category %}<span>{{ e.category }}</span>{% endif %}
+    {% if e.attachments %}<span>📎 {{ e.attachments|length }}</span>{% endif %}
     {% if e.folder and e.folder != 'INBOX' %}<span>in {{ e.folder }}</span>{% endif %}
   </div>
 </a>
@@ -27,13 +28,14 @@
       <span>{{ e.received_at|localtime('%b %-d') }}</span>
     </div>
     <div class="subj">{{ e.subject }}</div>
-    <div class="sum clamp">{{ e.summary or 'Not summarized yet.' }}</div>
+    <div class="sum clamp">{{ e.summary or ('Older email, not summarized' if e.history else 'Not summarized yet.') }}</div>
     <div class="meta">
       {% if e.status == 'open' and e.needs_reply %}<span class="{{ 'late' if e.received_at is overdue else 'wait' }}">⏱ waiting {{ e.received_at|waiting }}</span>
       {% elif e.status == 'snoozed' %}<span class="wait">💤 snoozed</span>
       {% elif e.replied_at %}<span>✓ you replied</span>
       {% elif e.status == 'done' %}<span>✓ done</span>{% endif %}
       {% if e.category %}<span>{{ e.category }}</span>{% endif %}
+      {% if e.attachments %}<span>📎 {{ e.attachments|length }}</span>{% endif %}
       {% if e.folder and e.folder != 'INBOX' %}<span>in {{ e.folder }}</span>{% endif %}
     </div>
   </summary>
@@ -43,7 +45,8 @@
     <pre class="body orig" id="orig-{{ e.id }}">Loading…</pre>
     <div class="actions">
       <button class="btn small" type="button" data-copy="orig-{{ e.id }}">📋 Copy email</button>
-      {% if e.summary %}<button class="btn small" type="button" data-copy="sum-{{ e.id }}">📋 Copy summary</button>{% endif %}
+      {% if e.summary %}<button class="btn small" type="button" data-copy="sum-{{ e.id }}">📋 Copy summary</button>
+      {% else %}<form method="post" action="{{ url_for('retriage', email_id=e.id) }}" onsubmit="this.querySelector('button').textContent='Summarizing…'"><button class="btn small">✨ Summarize</button></form>{% endif %}
       <a class="btn small" href="{{ url_for('email_view', email_id=e.id) }}" style="margin-left:auto">Open / reply ›</a>
     </div>
   </div>

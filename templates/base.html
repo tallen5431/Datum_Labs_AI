@@ -30,6 +30,7 @@ main{max-width:760px;margin:0 auto;padding:12px}
 .tabs a.on{background:var(--brand);border-color:var(--brand);color:#fff}
 @media (prefers-color-scheme:dark){.tabs a.on{color:#0f1318}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
+[hidden]{display:none!important}
 .row{display:block}
 .fold-card{padding:0}
 .fold-card>summary{list-style:none;cursor:pointer;padding:14px}
@@ -38,6 +39,10 @@ main{max-width:760px;margin:0 auto;padding:12px}
 .fold-body{padding:0 14px 14px;border-top:1px solid var(--line);padding-top:12px}
 .fold-body .orig{max-height:340px;overflow:auto;font-size:14px;border-top:1px dashed var(--line);padding-top:10px;margin-top:8px}
 .search{margin:0 0 12px}
+.thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;margin-bottom:6px}
+.thumbs img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;border:1px solid var(--line);display:block;background:var(--bg)}
+.file{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+.file span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .search input{width:100%}
 .row .top{display:flex;justify-content:space-between;gap:8px;font-size:14px;color:var(--muted)}
 .row .from{font-weight:600;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
