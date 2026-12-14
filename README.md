@@ -124,6 +124,35 @@ Some rules are enforced in code, because a small model can't be relied on to fol
   message is closed; the newest one carries the thread. Reopen it by hand and it stays open.
 - `DRAFT_MODEL` in `.env` lets drafts use a different model from summaries.
 
+## Quotes
+
+Set your prices once under **Jobs → Prices** (or *Price list* at the bottom of Today):
+material per gram, printer time per hour, your hourly rate, setup fee, minimum order,
+usual shipping, markup, rounding and usual lead time.
+
+On a job, the **Quote** card takes the quantity, grams and print hours per part (from your
+slicer), your design hours, any extras ("Brass inserts: 4.50") and shipping. The total updates
+as you type; *How it's worked out* shows your cost and markup. **Draft quote email** writes
+the quote on the customer's email from those numbers alone (no AI, so no invented prices).
+Check it, send it from Zoho, then tap **✓ Quote sent** on the job. The customer never sees the
+markup, and the lines they see always add up to the total.
+
+## Backups
+
+Every night at `BACKUP_TIME` (02:30 by default) the app copies its database (job notes,
+stages, quotes, summaries, history) to `backups/datum-YYYY-MM-DD-HHMM.db.gz`, checks the copy
+and keeps the newest `BACKUP_KEEP` (14). Your emails themselves stay in Zoho. Point
+`BACKUP_DIR` at another disk or a synced folder so one dead drive can't take both. Today shows
+when the last backup ran, with **Back up now** and **Download**.
+
+To restore: stop the app, then
+
+```bash
+gunzip -c backups/datum-2026-12-14-0230.db.gz > datum.db
+```
+
+and start it again.
+
 ## How it behaves when things are down
 
 - **Desktop or Ollama asleep:** new mail is still stored and shows "Waiting for the AI model…".
