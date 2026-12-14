@@ -921,9 +921,15 @@ def test_quote_request_creates_a_job_and_follow_ups_join_it(ctx):
     [job] = store.jobs()
     assert job["title"] == "Center caps" and job["stage"] == "quote requested"
     assert job["customer_email"] == "jane@client.com"
-    mail.raws.append(raw_email(subject="Different subject, same customer", mid="<b@x>", date=ago(days=1)))
+    # A reply in the same conversation joins the job.
+    mail.raws.append(raw_email(subject="Re: Quote request: Center caps", mid="<b@x>", date=ago(days=2)))
     poller.sync_once()
     assert len(store.jobs()) == 1 and len(store.job_emails(job["id"])) == 2
+    # Something else from the same customer, not a new request, joins their only open job.
+    llm.triage.update(category="client", needs_reply=False, action_items=[])
+    mail.raws.append(raw_email(subject="Different subject, same customer", mid="<c@x>", date=ago(days=1)))
+    poller.sync_once()
+    assert len(store.jobs()) == 1 and len(store.job_emails(job["id"])) == 3
 
 
 def test_cold_outreach_and_history_never_become_jobs(ctx):
@@ -1027,3 +1033,170 @@ def test_job_title_from_subject():
     assert jobs_mod.job_title("Re: Quote request: D-shaped mezuzah cap") == "D-shaped mezuzah cap"
     assert jobs_mod.job_title("回复：Part quote — Personal Vehicle (6 photos)") == "Personal Vehicle (6 photos)"
     assert jobs_mod.job_title("") == "New job"
+
+
+# --- Jobs: fixes from the review ------------------------------------------------
+import datetime as _dt
+import jobs as jobs_mod
+
+
+def _iso(days=0):
+    return (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=days)).isoformat()
+
+
+_N = [0]
+
+
+def _put(store, subject="Quote request: Hinge", sender="bob@x.com", days=1, category="quote/sales",
+         needs_reply=1, status="open", priority="normal", actions=("Send quote",), refs="", replied=None):
+    _N[0] += 1
+    mid = f"<m{_N[0]}@x>"
+    store._exec("""INSERT INTO emails (message_id, subject, sender_name, sender_email, received_at, body, refs,
+                   summary, priority, category, needs_reply, action_items, status, replied_at)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (mid, subject, "Bob", sender, _iso(days), "text", refs, "summary", priority, category,
+                 needs_reply, json.dumps(list(actions)), status, replied))
+    return store._rows("SELECT id FROM emails WHERE message_id=?", (mid,))[0]["id"], mid
+
+
+def _store(tmp_path):
+    s = Store(str(tmp_path / "j.db"))
+    s.set_kv(jobs_mod.CUTOFF_KEY, _iso(30))   # pretend the board has existed for a month
+    return s
+
+
+def test_unrelated_and_older_mail_is_not_pulled_into_a_later_job(tmp_path):
+    store = _store(tmp_path)
+    billing, _ = _put(store, "Invoice question", category="billing", days=20)
+    jobs_mod.assign_pending(store)
+    assert store.get(billing)["job_id"] == 0            # decided once: not a job
+    _put(store, "Quote request: Cap", days=1)
+    jobs_mod.assign_pending(store)
+    [job] = store.jobs()
+    assert [e["subject"] for e in store.job_emails(job["id"])] == ["Quote request: Cap"]
+
+
+def test_handled_or_old_mail_does_not_start_jobs(tmp_path):
+    store = Store(str(tmp_path / "j.db"))               # first run: the cutoff is "now"
+    _put(store, "Quote request: Done one", status="done", days=20)
+    _put(store, "Quote request: Answered", days=10, replied=_iso(9))
+    _put(store, "Quote request: Old FYI", days=12, needs_reply=0)
+    _put(store, "Quote request: Still waiting", sender="cory@x.com", days=20)
+    jobs_mod.assign_pending(store)
+    assert [j["title"] for j in store.jobs()] == ["Still waiting"]   # a customer who really is waiting
+
+
+def test_thanks_after_paid_joins_the_closed_job_and_opens_nothing(tmp_path):
+    store = _store(tmp_path)
+    _, mid = _put(store, "Quote request: Bracket", days=5)
+    jobs_mod.assign_pending(store)
+    [job] = store.jobs()
+    store.set_job_stage(job["id"], "paid")
+    thanks, _ = _put(store, "Re: Quote request: Bracket", category="client", needs_reply=0, refs=mid)
+    other, _ = _put(store, "Thanks again!", category="client", needs_reply=1, days=0)
+    jobs_mod.assign_pending(store)
+    assert store.get(thanks)["job_id"] == job["id"] and store.get_job(job["id"])["stage"] == "paid"
+    assert store.get(other)["job_id"] == 0 and store.jobs() == []
+
+
+def test_courtesy_client_email_does_not_start_a_job(tmp_path):
+    store = _store(tmp_path)
+    eid, _ = _put(store, "Happy holidays", category="client", needs_reply=0, actions=())
+    jobs_mod.assign_pending(store)
+    assert store.jobs() == [] and store.get(eid)["job_id"] == 0
+
+
+def test_no_sender_never_groups_into_one_job(tmp_path):
+    store = _store(tmp_path)
+    a, _ = _put(store, "Quote request: A", sender="")
+    b, _ = _put(store, "Quote request: B", sender="")
+    jobs_mod.assign_pending(store)
+    assert store.jobs() == [] and store.get(a)["job_id"] == 0 and store.get(b)["job_id"] == 0
+    assert store.open_job_for("") is None
+
+
+def test_second_part_gets_its_own_job_and_replies_follow_their_thread(tmp_path):
+    store = _store(tmp_path)
+    _put(store, "Quote request: Hinge", days=5)
+    jobs_mod.assign_pending(store)
+    knob, knob_mid = _put(store, "Quote request: Knob", days=3)
+    jobs_mod.assign_pending(store)
+    jobs = {j["title"]: j for j in store.jobs()}
+    assert set(jobs) == {"Hinge", "Knob"} and store.get(knob)["job_id"] == jobs["Knob"]["id"]
+    store.set_job_stage(jobs["Hinge"]["id"], "quoted")            # Hinge is now the most recent
+    reply, _ = _put(store, "Re: Quote request: Knob", category="client", days=1, refs=knob_mid)
+    jobs_mod.assign_pending(store)
+    assert store.get(reply)["job_id"] == jobs["Knob"]["id"]
+
+
+def test_job_facts_do_not_vouch_for_timescales_or_prices():
+    job = {"stage": "printing", "stage_changed_at": _iso(10), "note": "", "note_updated_at": None}
+    shown, trusted = jobs_mod.facts_for_draft(job)
+    assert "since" in shown and "10" not in trusted
+    out, flags = guard_facts("Ready in 10 days, that's $10.", "email", trusted)
+    assert out == "Ready in [timeline], that's [price]." and len(flags) == 2
+
+
+def test_stale_note_is_not_used_after_a_stage_change():
+    job = {"stage": "shipped", "stage_changed_at": _iso(0), "note": "printing Thursday",
+           "note_updated_at": _iso(2)}
+    assert not jobs_mod.note_is_current(job)
+    assert "Thursday" not in jobs_mod.facts_for_draft(job)[0]
+    job["note_updated_at"] = _iso(-0.001)
+    assert jobs_mod.note_is_current(job) and "Thursday" in jobs_mod.facts_for_draft(job)[1]
+
+
+def test_progress_claims_checked_against_the_job_stage():
+    t = "Good news: we've finished printing your caps and they're on their way."
+    assert any("progress" in f for f in draft_flags(t, False, job_stage="quote requested"))
+    assert not any("progress" in f for f in draft_flags(t, False, job_stage="shipped"))
+    assert not any("progress" in f for f in draft_flags("It will be a durable 3D printed plastic part.", False,
+                                                         job_stage="quote requested"))
+
+
+def test_attachment_claim_flagged_even_when_customer_sent_files():
+    flags = draft_flags("I've attached photos of the finished caps.", False,
+                        source="Attachments (1): part.jpg", owner_text="")
+    assert any("attached" in f for f in flags)
+
+
+def test_guard_catches_common_date_wording_and_keeps_owner_dates():
+    for draft in ("It will ship next week.", "It should arrive tomorrow.", "Done in a week.",
+                  "We expect delivery December 20."):
+        out, flags = guard_facts(draft, "email text", "")
+        assert flags and ("[date]" in out or "[timeline]" in out), draft
+    assert guard_facts("We'll ship it on Friday.", "email", "ships Friday")[1] == []
+    assert guard_facts("About two weeks left.", "email", "2 weeks left")[1] == []
+    assert guard_facts("Thanks for writing today, have a great day.", "email", "")[1] == []
+
+
+def test_specs_need_the_number_next_to_its_own_word():
+    from assistant import grounded_specs
+    e = {"subject": "x", "body": "Need 4 brackets, 12 mm thick. Material: PLA. Hole 0.5 mm, width 23,8 mm"}
+    assert grounded_specs(["12 brackets", "4 mm thick", "Red PETG material", "4 brackets", "12 mm thick",
+                           "PLA material", "0.50 mm hole", "23.8 mm width"], e) == \
+        ["4 brackets", "12 mm thick", "PLA material", "0.50 mm hole", "23.8 mm width"]
+
+
+def test_status_update_goes_to_the_customer_not_a_supplier(ctx):
+    app, store, mail, llm, sent = ctx
+    app.config["POLLER"].sync_once()
+    [job] = store.jobs()
+    store.set_job_note(job["id"], "Printing now")
+    vendor, _ = _put(store, "Parts for you", sender="sales@vendor.com", category="vendor", days=0)
+    store.link_email(vendor, job["id"])
+    store._exec("UPDATE emails SET status='done' WHERE sender_email='jane@client.com'")
+    r = app.test_client().post(f"/jobs/{job['id']}/update")
+    assert r.status_code == 302 and f"/email/{vendor}" not in r.headers["Location"]
+    assert store.get(vendor)["draft"] in (None, "")
+
+
+def test_new_job_by_hand_starts_today(ctx):
+    app, store, mail, llm, sent = ctx
+    llm.triage.update(category="vendor")
+    mail.raws = [raw_email(subject="Old thing", mid="<old@x>", date=ago(days=40))]
+    app.config["POLLER"].sync_once()
+    eid = store.inbox()[0]["id"] if store.inbox() else store.all_mail()[0]["id"]
+    app.test_client().post(f"/email/{eid}/job", data={"job": "new"})
+    [job] = store.jobs()
+    assert jobs_mod.days_since(job["stage_changed_at"]) == 0 and jobs_mod.stuck_reason(job) is None

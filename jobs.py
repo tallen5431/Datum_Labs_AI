@@ -9,7 +9,7 @@ AI never has to guess how the work is going.
 from __future__ import annotations
 
 import datetime as dt
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from store import Store, norm_subject, utcnow
 
@@ -120,13 +120,34 @@ def job_title(subject: str) -> str:
     return title[:1].upper() + title[1:]
 
 
-def assign(store: Store, email: Dict[str, Any]) -> Optional[int]:
-    """Put a summarized email into the right job, creating one for a new customer request.
+CUTOFF_KEY = "jobs_auto_since"
+NOT_A_JOB = 0   # checked by the app and left out; -1 is the owner's own "Not a job"
 
-    - Already placed (or ruled out with job_id = -1): left alone.
-    - From a customer with an open job: added to it.
-    - Customer work (quote/sales, client, project) with no open job: a new job, at
-      "quote requested" when they want a price, else "approved" work in progress.
+
+def _is_new_work(email: Dict[str, Any]) -> bool:
+    """Clearly a request for work: a quote request, or a client asking for something."""
+    if email.get("priority") == "low" or email.get("category") not in JOB_CATEGORIES:
+        return False
+    if email.get("category") == "quote/sales":
+        return True
+    return bool(email.get("needs_reply")) and bool(email.get("action_items"))
+
+
+def _still_open(email: Dict[str, Any]) -> bool:
+    return email.get("status") in ("open", "snoozed") and not email.get("replied_at")
+
+
+def assign(store: Store, email: Dict[str, Any], cutoff: Optional[str] = None) -> Optional[int]:
+    """Put a summarized email into the right job, creating one for a new request.
+
+    1. A reply in a job's conversation (same subject, or it answers a job email) joins that
+       job, even a closed one, which stays closed.
+    2. A new quote request gets its own job, even when the customer has another open job.
+    3. Anything else from a customer with exactly one open job, sent since it started, joins it.
+    4. Other clear work requests that are still waiting on you start a job, unless that
+       customer's job closed recently (a thank-you after "Paid" is not new work).
+    Every email is decided once: what isn't placed is marked 0 so it isn't looked at again.
+    Mail from before the jobs board existed only starts a job if it still needs a reply.
     Returns the job id, or None.
     """
     current = email.get("job_id")
@@ -134,17 +155,34 @@ def assign(store: Store, email: Dict[str, Any]) -> Optional[int]:
         return current if current and current > 0 else None
     if not email.get("summary"):
         return None
-    job = store.open_job_for(email.get("sender_email") or "")
-    if job:
+    sender = (email.get("sender_email") or "").strip().lower()
+    if not sender:
+        store.link_email(email["id"], NOT_A_JOB)
+        return None
+
+    def join(job: Dict[str, Any]) -> int:
         store.link_email(email["id"], job["id"])
         store.add_job_event(job["id"], "email", f"Email: {email.get('subject') or ''}",
                             email.get("received_at"))
         return job["id"]
-    if email.get("category") not in JOB_CATEGORIES or email.get("priority") == "low":
+
+    job = store.thread_job(email)
+    if job:
+        return join(job)
+    new_work = _is_new_work(email)
+    if not new_work or email.get("category") != "quote/sales":
+        open_jobs = store.open_jobs_for(sender)
+        if (email.get("category") in JOB_CATEGORIES + ("billing", "scheduling")) and len(open_jobs) == 1 \
+                and (email.get("received_at") or "") >= (open_jobs[0].get("created_at") or ""):
+            return join(open_jobs[0])
+    old = cutoff is not None and (email.get("received_at") or "") < cutoff
+    if (not new_work or not _still_open(email) or (old and not email.get("needs_reply"))
+            or (email.get("category") != "quote/sales" and store.recently_closed_job(sender))):
+        store.link_email(email["id"], NOT_A_JOB)
         return None
     stage = "quote requested" if email.get("category") == "quote/sales" else "approved"
     job_id = store.create_job(job_title(email.get("subject")), email.get("sender_name") or "",
-                              email.get("sender_email") or "", stage, now=email.get("received_at"))
+                              sender, stage, now=email.get("received_at"))
     store.link_email(email["id"], job_id)
     return job_id
 
@@ -152,9 +190,13 @@ def assign(store: Store, email: Dict[str, Any]) -> Optional[int]:
 def assign_pending(store: Store) -> int:
     """Place every summarized email that hasn't been placed yet, oldest first, so a
     customer's first request creates the job and later emails join it."""
+    cutoff = store.get_kv(CUTOFF_KEY)
+    if cutoff is None:
+        cutoff = utcnow().isoformat()
+        store.set_kv(CUTOFF_KEY, cutoff)
     n = 0
     for email in store.unassigned_job_candidates():
-        if assign(store, email):
+        if assign(store, email, cutoff):
             n += 1
     return n
 
@@ -172,12 +214,26 @@ def specs_for(store: Store, job_id: int) -> List[str]:
     return out
 
 
-def facts_for_draft(job: Dict[str, Any], now: Optional[dt.datetime] = None) -> str:
-    """The job's real state, as true facts the reply may use. Only what the owner set."""
-    lines = [f"Stage: {LABELS.get(job['stage'], job['stage'])}"]
-    days = days_since(job.get("stage_changed_at"), now)
-    if days is not None:
-        lines[0] += f" (for {days} day{'s' if days != 1 else ''})"
-    if (job.get("note") or "").strip():
-        lines.append(f"Owner's note on where it stands: {job['note'].strip()}")
-    return "\n".join(lines)
+def note_is_current(job: Dict[str, Any]) -> bool:
+    """A note written before the last stage change may describe an earlier stage."""
+    note = (job.get("note") or "").strip()
+    if not note:
+        return False
+    return (job.get("note_updated_at") or "") >= (job.get("stage_changed_at") or "")
+
+
+def facts_for_draft(job: Dict[str, Any], now: Optional[dt.datetime] = None) -> Tuple[str, str]:
+    """The job's real state for a draft: (text shown to the model, text the fact guard may
+    trust). The stage's age is context only; it is not a promise, so it never vouches for a
+    timescale or price in the draft. Only a note written since the last stage change is used."""
+    label = LABELS.get(job["stage"], job["stage"])
+    shown = [f"Stage: {label}"]
+    since = _parse(job.get("stage_changed_at"))
+    if since:
+        shown[0] += f" (since {since.strftime('%b')} {since.day})"
+    trusted = [f"Stage: {label}"]
+    if note_is_current(job):
+        line = f"Owner's note on where it stands: {job['note'].strip()}"
+        shown.append(line)
+        trusted.append(line)
+    return "\n".join(shown), "\n".join(trusted)

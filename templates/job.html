@@ -40,6 +40,7 @@
   <form method="post" action="{{ url_for('job_note', job_id=job.id) }}">
     <textarea name="note" class="note" placeholder="e.g. Model done, printing Thursday in 3 pieces. Ships Monday.">{{ job.note }}</textarea>
     <div class="hint">Status updates are written only from this note and the stage, so nothing is made up. {% if job.note_updated_at %}Updated {{ job.note_updated_at|ago }}.{% endif %}</div>
+    {% if job.note and not note_current %}<div class="hint" style="color:var(--amber,#b26a00)">⚠ Written before the move to {{ job.stage|stagelabel }}, so updates won't use it. Save it again (or change it) to confirm it's still true.</div>{% endif %}
     <details class="mini"><summary>Rename job ▾</summary><input type="text" name="title" value="{{ job.title }}" aria-label="Job name" style="margin-top:6px"></details>
     <div class="actions"><button class="btn" style="flex:1">Save</button></div>
   </form>

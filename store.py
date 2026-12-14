@@ -406,16 +406,49 @@ class Store:
                    (title.strip(), utcnow().isoformat(), job_id))
 
     def link_email(self, email_id: int, job_id: Optional[int]) -> None:
-        """Put an email in a job (job_id), or mark it "not a job" (-1), or unlink (None)."""
+        """Put an email in a job (job_id), mark it "not a job" by the owner (-1), mark it
+        checked by the app and left out (0), or unlink (None)."""
         self._exec("UPDATE emails SET job_id=? WHERE id=?", (job_id, email_id))
+        if job_id and job_id > 0:
+            self._exec("UPDATE jobs SET updated_at=? WHERE id=?", (utcnow().isoformat(), job_id))
 
     def job_emails(self, job_id: int) -> List[Dict[str, Any]]:
         return self._rows("SELECT * FROM emails WHERE job_id=? ORDER BY received_at DESC", (job_id,))
 
     def open_job_for(self, customer_email: str) -> Optional[Dict[str, Any]]:
         """The customer's most recently active open job, if any."""
-        rows = self._rows("""SELECT * FROM jobs WHERE customer_email=? AND stage NOT IN ('paid','lost')
-                             ORDER BY updated_at DESC LIMIT 1""", ((customer_email or "").lower(),))
+        jobs = self.open_jobs_for(customer_email)
+        return jobs[0] if jobs else None
+
+    def open_jobs_for(self, customer_email: str) -> List[Dict[str, Any]]:
+        if not (customer_email or "").strip():
+            return []
+        return self._rows("""SELECT * FROM jobs WHERE customer_email=? AND stage NOT IN ('paid','lost')
+                             ORDER BY updated_at DESC""", (customer_email.lower(),))
+
+    def thread_job(self, email: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The job (open or closed) of the conversation this email continues: an earlier
+        email from the same sender with the same subject, or one it replies to."""
+        sender = (email.get("sender_email") or "").lower()
+        if not sender:
+            return None
+        subject = norm_subject(email.get("subject") or "")
+        refs = set((email.get("refs") or "").split())
+        rows = self._rows("""SELECT job_id, subject, message_id FROM emails WHERE job_id > 0 AND id != ?
+                             AND lower(sender_email)=? ORDER BY received_at DESC""",
+                          (email.get("id") or 0, sender))
+        for r in rows:
+            if (subject and norm_subject(r["subject"] or "") == subject) or r["message_id"] in refs:
+                return self.get_job(r["job_id"])
+        return None
+
+    def recently_closed_job(self, customer_email: str, days: int = 30) -> Optional[Dict[str, Any]]:
+        if not (customer_email or "").strip():
+            return None
+        since = (utcnow() - dt.timedelta(days=days)).isoformat()
+        rows = self._rows("""SELECT * FROM jobs WHERE customer_email=? AND stage IN ('paid','lost')
+                             AND stage_changed_at >= ? ORDER BY stage_changed_at DESC LIMIT 1""",
+                          (customer_email.lower(), since))
         return rows[0] if rows else None
 
     def unassigned_job_candidates(self) -> List[Dict[str, Any]]:

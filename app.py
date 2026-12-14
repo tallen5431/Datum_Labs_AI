@@ -251,6 +251,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         options = row.get("reply_options") or (DEFAULT_REPLY_OPTIONS if row.get("needs_reply") else [])
         job = store.get_job(row["job_id"]) if (row.get("job_id") or 0) > 0 else None
         return render_template("email.html", e=row, options=options, job=job,
+                               job_note_current=bool(job and jobs_mod.note_is_current(job)),
                                other_jobs=[j for j in store.jobs() if not job or j["id"] != job["id"]])
 
     @app.post("/email/<int:email_id>/job")
@@ -261,8 +262,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         if choice == "new":
             job_id = store.create_job(jobs_mod.job_title(row.get("subject")), row.get("sender_name") or "",
                                       row.get("sender_email") or "",
-                                      "quote requested" if row.get("category") == "quote/sales" else "approved",
-                                      now=row.get("received_at"))
+                                      "quote requested" if row.get("category") == "quote/sales" else "approved")
             store.link_email(email_id, job_id)
             return redirect(url_for("job_view", job_id=job_id))
         if choice == "none":
@@ -296,7 +296,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
                                stages=jobs_mod.ALL_STAGES, labels=jobs_mod.LABELS, short=jobs_mod.SHORT,
                                next_stage=jobs_mod.next_stage(job["stage"]),
                                next_action=jobs_mod.NEXT_ACTION.get(job["stage"]),
-                               stuck=jobs_mod.stuck_reason(job))
+                               stuck=jobs_mod.stuck_reason(job), note_current=jobs_mod.note_is_current(job))
 
     @app.post("/jobs/<int:job_id>/stage")
     def job_stage(job_id: int):
@@ -321,8 +321,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         """Draft a status update to the customer from the job's real stage and note."""
         job = store.get_job(job_id) or abort(404)
         emails = store.job_emails(job_id)
-        target = next((e for e in emails if e.get("status") == "open" and e.get("needs_reply")), None) \
-            or next((e for e in emails if (e.get("sender_email") or "").lower() == job["customer_email"]), None)
+        theirs = [e for e in emails if (e.get("sender_email") or "").lower() == job["customer_email"]]
+        target = next((e for e in theirs if e.get("status") == "open" and e.get("needs_reply")), None) \
+            or next(iter(theirs), None)
         if not target:
             flash("This job has no email from the customer to reply to.", "error")
             return redirect(url_for("job_view", job_id=job_id))
@@ -330,7 +331,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
             drafter = llm.with_model(settings.draft_model) if settings.draft_model else llm
             text = draft_reply(drafter, target, "Give the customer a short status update on their job.",
                                settings.business_context, settings.signature, record=record,
-                               job_facts=jobs_mod.facts_for_draft(job))
+                               job_facts=jobs_mod.facts_for_draft(job), job_stage=job["stage"])
             store.set_draft(target["id"], text)
         except Exception as exc:
             flash(f"Could not write a draft: {exc}", "error")
@@ -345,7 +346,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
             job = store.get_job(row["job_id"]) if (row.get("job_id") or 0) > 0 else None
             text = draft_reply(drafter, row, request.form.get("instructions", ""),
                                settings.business_context, settings.signature, record=record,
-                               job_facts=jobs_mod.facts_for_draft(job) if job else "")
+                               job_facts=jobs_mod.facts_for_draft(job) if job else ("", ""),
+                               job_stage=job["stage"] if job else None)
             store.set_draft(email_id, text)
         except Exception as exc:
             flash(f"Could not write a draft: {exc}", "error")

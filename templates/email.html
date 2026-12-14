@@ -65,7 +65,7 @@
 
 {# 2. Reply: the main job for most emails, so it comes before the email itself #}
 {% macro reply_body() %}
-  <form data-has-facts="{{ 1 if job and job.note else 0 }}" method="post" action="{{ url_for('make_draft', email_id=e.id) }}" id="draft-form">
+  <form data-has-facts="{{ 1 if job_note_current else 0 }}" method="post" action="{{ url_for('make_draft', email_id=e.id) }}" id="draft-form">
     {% if options %}
     <div class="chips" style="margin-bottom:10px">
       {% for o in options %}<button type="button" data-idea="{{ o }}">{{ o }}</button>{% endfor %}
@@ -135,7 +135,10 @@ document.addEventListener("click", (ev) => {
   const f = document.getElementById("draft-form");
   const box = f.querySelector("#own-instructions");
   // With a job note on file, status updates are written from it: no need to ask.
-  const statusIdea = /status|update|progress/i.test(chip.dataset.idea);
+  // Purely "where is it at": the job's stage and note answer it. Anything about a price
+  // or a date still needs the owner's facts.
+  const statusIdea = /\b(status|progress)\b|\bupdate (on|them|her|him|the customer)\b|\b(give|send|provide) (an? )?update\b/i.test(chip.dataset.idea)
+    && !/quote|price|cost|date|deliver|lead time|estimate|when|timeline|ship/i.test(chip.dataset.idea);
   if (NEEDS_FACTS.test(chip.dataset.idea) && !(statusIdea && f.dataset.hasFacts === "1")) {
     box.value = chip.dataset.idea + ": ";
     box.placeholder = "";

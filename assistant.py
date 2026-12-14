@@ -91,23 +91,61 @@ _OPT_OUT = re.compile(r"(?i)unsubscribe|opt[ -]?out|commercial (follow[ -]?up|me
                       r"to stop receiving|remove you from (our|this) list")
 
 
-def grounded_specs(specs: List[str], e: Dict[str, Any]) -> List[str]:
-    """Keep only specs whose numbers and words really appear in the email. Numbers match
-    whole (so "12" is not found inside "23.8125"), but a rounded decimal ("23.8") may
-    stand for a longer one ("23.8125")."""
-    text = ((e.get("subject") or "") + " " + (e.get("body") or "")).lower()
-    text_nums = re.findall(r"\d+(?:\.\d+)?", text.replace(",", ""))
+_TOKEN = re.compile(r"\d+(?:[.,]\d+)?|[a-z]+|[^\sa-z\d]")
+_SPEC_STOP = {"the", "and", "with", "for", "per", "each", "one", "of", "a", "an", "in", "on", "x", "by",
+              "approx", "approximately", "about", "around", "inch", "inches", "mm", "cm",
+              # descriptive words the model adds around a real value ("chrome finish")
+              "finish", "material", "color", "colour", "size", "type", "part", "parts", "piece", "pieces",
+              "quantity", "qty", "width", "wide", "depth", "deep", "height", "high", "length", "long",
+              "thick", "thickness", "diameter", "opening", "hole", "number", "model"}
 
-    def found(n: str) -> bool:
-        return any(t == n or ("." in n and t.startswith(n)) for t in text_nums)
+
+def _tokens(text: str) -> List[str]:
+    t = re.sub(r"(?<=\d),(?=\d{1,2}\b)", ".", text.lower())   # 23,8 mm -> 23.8 mm
+    t = re.sub(r"(?<=\d),(?=\d{3}\b)", "", t)                  # 1,000 -> 1000
+    return _TOKEN.findall(t)
+
+
+def _num(tok: str) -> Optional[float]:
+    try:
+        return float(tok)
+    except ValueError:
+        return None
+
+
+def _same_number(spec_tok: str, text_tok: str) -> bool:
+    a, b = _num(spec_tok), _num(text_tok)
+    if a is None or b is None:
+        return False
+    # Equal in value (0.50 = 0.5), or a rounded decimal standing for a longer one (23.8 ~ 23.8125).
+    return a == b or ("." in spec_tok and text_tok.startswith(spec_tok.rstrip("0").rstrip(".")))
+
+
+def grounded_specs(specs: List[str], e: Dict[str, Any]) -> List[str]:
+    """Keep only specs the email really states. Each number must appear in the email with
+    the same word next to it ("4 brackets" is not "12 brackets", "12 mm" is not "4 mm"), and
+    a spec without numbers must use only words from the email ("PLA", not "red PETG")."""
+    text = _tokens((e.get("subject") or "") + " " + (e.get("body") or ""))
+    words = set(t for t in text if t.isalpha())
+
+    def number_ok(spec_toks: List[str], i: int) -> bool:
+        nxt = next((t for t in spec_toks[i + 1:i + 2] if t.isalpha() and t not in ("x", "by")), None)
+        for j, t in enumerate(text):
+            if not _same_number(spec_toks[i], t):
+                continue
+            if nxt is None or nxt in text[j + 1:j + 4]:
+                return True
+        return False
 
     keep = []
     for spec in specs:
-        nums = re.findall(r"\d+(?:\.\d+)?", spec.replace(",", ""))
-        words = re.findall(r"[a-z]{4,}", spec.lower())
-        if nums and all(found(n) for n in nums):
-            keep.append(spec)
-        elif not nums and words and sum(w in text for w in words) >= max(1, len(words) // 2):
+        toks = _tokens(spec)
+        nums = [i for i, t in enumerate(toks) if _num(t) is not None]
+        distinctive = [t for t in toks if t.isalpha() and len(t) >= 3 and t not in _SPEC_STOP]
+        if nums:
+            if all(number_ok(toks, i) for i in nums):
+                keep.append(spec)
+        elif distinctive and all(w in words for w in distinctive):
             keep.append(spec)
     return keep
 
@@ -230,7 +268,12 @@ def normalize_triage(data: Dict[str, Any]) -> Dict[str, Any]:
 
 def draft_reply(client: OllamaClient, email_row: Dict[str, Any], instructions: str = "",
                 business_context: str = "", signature: str = "", record: Recorder = None,
-                job_facts: str = "") -> str:
+                job_facts: Any = "", job_stage: Optional[str] = None) -> str:
+    """job_facts: (text for the model, text the fact guard may trust), or one string for both."""
+    if isinstance(job_facts, (tuple, list)):
+        job_facts, trusted_facts = job_facts
+    else:
+        trusted_facts = job_facts
     system = DRAFT_PROMPT.format(
         context=_context(business_context),
         signature_note="\nDo not add a signature; it is added automatically." if signature else "")
@@ -240,7 +283,7 @@ def draft_reply(client: OllamaClient, email_row: Dict[str, Any], instructions: s
                  f"progress; do not add others:\n{job_facts.strip()}")
     if instructions.strip():
         user += f"\n\n---\nOwner's instructions for the reply: {instructions.strip()}"
-    known = instructions + "\n" + job_facts
+    known = instructions + "\n" + trusted_facts
     stats: Dict[str, Any] = {}
     start = time.monotonic()
     try:
@@ -260,9 +303,12 @@ def draft_reply(client: OllamaClient, email_row: Dict[str, Any], instructions: s
                instructions=instructions + (f"\n[job facts]\n{job_facts}" if job_facts.strip() else ""),
                raw=raw, seconds=time.monotonic() - start,
                flags=draft_flags(raw, bool(signature), _email_text(email_row) + known,
-                                 has_job_facts=bool(job_facts.strip())) + fixes)
+                                 owner_text=known, job_stage=job_stage) + fixes)
     return body
 
+
+# Job stages in order (kept here so the assistant doesn't import the jobs module).
+STAGE_ORDER = ["quote requested", "quoted", "approved", "modeling", "printing", "shipped", "paid"]
 
 _CHATTER = re.compile(r"(?i)^\s*(here is|here's|sure|certainly|below is)\b[^\n]*\n+")
 _SIGNOFF = re.compile(r"(?i)^\s*(best( regards| wishes)?|kind regards|warm regards|regards|sincerely|"
@@ -293,7 +339,7 @@ def clean_draft(text: str, signature: str = "") -> str:
     return "\n".join(lines).strip()
 
 
-_NUM_WORD = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|a few|a couple of|several)"
+_NUM_WORD = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|a few|a couple of|several|a|an)"
 _DURATION = re.compile(rf"(?i)\b{_NUM_WORD}(?:\s*(?:-|–|to)\s*{_NUM_WORD})?\s+(?:business\s+|working\s+)?"
                        r"(?:days?|weeks?|months?|hours?)\b")
 _MONEY = re.compile(r"(?i)(?:US\s?)?\$\s?\d[\d,]*(?:\.\d+)?(?:[kK]\b)?|\b\d[\d,]*(?:\.\d+)?\s?(?:USD|dollars)\b")
@@ -301,8 +347,22 @@ _MONEY = re.compile(r"(?i)(?:US\s?)?\$\s?\d[\d,]*(?:\.\d+)?(?:[kK]\b)?|\b\d[\d,]
 
 _DAYS = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
 _MONTHS = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
-_WHEN = re.compile(rf"(?i)\b(?:(?:by|on|until|before|next|this)\s+{_DAYS}|by (?:tomorrow|tonight|end of (?:the )?(?:day|week))"
-                   rf"|(?:by|on|before)\s+{_MONTHS}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?)\b")
+_REL = r"(?:tomorrow|next (?:week|month)|this (?:week|weekend|month)|(?:the )?end of (?:the )?(?:day|week|month))"
+_WHEN = re.compile(rf"(?i)\b(?:(?:by|on|until|before|next|this)\s+{_DAYS}"
+                   rf"|(?:(?:by|on|until|before)\s+)?(?:{_MONTHS}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\b|the\s+\d{{1,2}}(?:st|nd|rd|th))"
+                   rf"|(?:by|until|before)\s+(?:today|tonight|{_REL})|{_REL})\b")
+_WHEN_PREFIX = re.compile(r"(?i)^(?:by|on|until|before|next|this)\s+")
+_NUMBERS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7",
+            "eight": "8", "nine": "9", "ten": "10", "a": "1", "an": "1"}
+
+
+def _norm_span(text: str) -> str:
+    """'Two to three weeks' -> '2-3 week': number words to digits, ranges with '-', no plurals."""
+    t = text.lower().replace("–", "-")
+    t = re.sub(r"\b(" + "|".join(_NUMBERS) + r")\b", lambda m: _NUMBERS[m.group(1)], t)
+    t = re.sub(r"\s*(?:-|\bto\b)\s*", "-", t)
+    t = re.sub(r"\b(day|week|month|hour)s\b", r"\1", t)
+    return re.sub(r"\s+", " ", t)
 
 
 def _digits(text: str) -> str:
@@ -325,15 +385,18 @@ def guard_facts(draft: str, source: str, instructions: str = "") -> tuple:
         flags.append(f"made-up price {m.group(0).strip()!r} replaced with [price]")
         return "[price]"
 
+    norm_known = _norm_span(known_words)
+
     def duration(m):
-        phrase = m.group(0).lower().replace("–", "-")
-        if phrase in known_words.replace("–", "-") or _digits(phrase) in known:
+        phrase = _norm_span(m.group(0))
+        if phrase in norm_known:
             return m.group(0)
         flags.append(f"made-up timescale {m.group(0)!r} replaced with [timeline]")
         return "[timeline]"
 
     def when(m):
-        if m.group(0).lower() in known_words:
+        core = _WHEN_PREFIX.sub("", m.group(0).lower()).strip()
+        if re.search(r"(?<![a-z])" + re.escape(core) + r"(?![a-z])", known_words):
             return m.group(0)
         flags.append(f"made-up date {m.group(0)!r} replaced with [date]")
         return "[date]"
@@ -344,7 +407,23 @@ def guard_facts(draft: str, source: str, instructions: str = "") -> tuple:
     return text, flags
 
 
-def draft_flags(text: str, has_signature: bool, source: str = "", has_job_facts: bool = False) -> List[str]:
+# Progress a draft may claim, and the job stage that makes the claim true.
+_CLAIMS = [
+    (re.compile(r"(?i)\b(has|have|was|were|been|it's|it is|they're|they are) (now )?(shipped|sent out|on (its|their) way)\b"
+                r"|\b(we|I)(?:'ve| have) (shipped|sent (it|them) out|mailed)\b"), "shipped"),
+    (re.compile(r"(?i)\b(is|are|has been|have been|it's|they're) (now )?(printed|printing|being printed)\b"
+                r"|\b(we|I)(?:'ve| have|'re| are|'m| am) (now )?(printed|printing)\b|\bfinished printing\b"), "printing"),
+    (re.compile(r"(?i)\bthe (3d |cad )?(model|design) (is|has been) (done|finished|complete|ready)\b"
+                r"|\b(we|I)(?:'ve| have|'re| are|'m| am) (now )?(modeled|modelled|modeling|modelling|designing|designed)\b"
+                r"|\bfinished (the )?(model|design)"), "modeling"),
+    (re.compile(r"(?i)\b(I've|I have|we've|we have) (checked|started|begun|finished|completed|been working)|"
+                r"\bmoving forward with\b|\bmade (good |some )?progress\b|\bbeen working on\b|\bwe(?:'ve| have)? reviewed\b"),
+     "modeling"),
+]
+
+
+def draft_flags(text: str, has_signature: bool, source: str = "", owner_text: str = "",
+                job_stage: Optional[str] = None) -> List[str]:
     flags = []
     t = text.strip()
     if not t:
@@ -359,11 +438,17 @@ def draft_flags(text: str, has_signature: bool, source: str = "", has_job_facts:
     words = len(t.split())
     if words > 250:
         flags.append(f"long draft ({words} words)")
-    if re.search(r"(?i)\b(attached|attachment|enclosed)\b", t) and not re.search(r"(?i)attach", source):
+    # Drafts never carry attachments, so only the owner's own words can make this true.
+    if (re.search(r"(?i)\b(I've|I have|we've|we have|I've also|we've also) attached\b|\bfind (it |them |the \w+ )?(attached|enclosed)\b|\battached (is|are|you'll find)\b|\b(see|as) (the )?attached\b|"
+                  r"\b(I'm|I am|we're|we are) attaching\b|\benclosed (is|are)\b", t)
+            and not re.search(r"(?i)attach|enclos", owner_text)):
         flags.append("says something is attached, but nothing is")
-    if not has_job_facts and re.search(r"(?i)\b(I've|I have|we've|we have) (checked|started|begun|finished|completed|been working)|"
-                 r"\bmoving forward with\b|\bmade (good |some )?progress\b|\bbeen working on\b|\bwe(?:'ve| have)? reviewed\b", t):
-        flags.append("claims work or progress the model can't know about")
+    from_stage = STAGE_ORDER.index(job_stage) if job_stage in STAGE_ORDER else -1
+    for pattern, needs in _CLAIMS:
+        if pattern.search(t) and from_stage < STAGE_ORDER.index(needs) and not pattern.search(owner_text):
+            flags.append("claims work or progress the model can't know about"
+                         + (f" (the job is only at “{job_stage}”)" if job_stage else ""))
+            break
     if "[" in t and "]" in t:
         flags.append("info: contains [placeholders] to fill in")
     return flags
