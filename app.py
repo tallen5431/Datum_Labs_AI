@@ -304,6 +304,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
 
     @app.get("/jobs/<int:job_id>")
     def job_view(job_id: int):
+        return render_job(job_id)
+
+    def render_job(job_id: int, quote_in=None, open_quote: bool = False):
         job = store.get_job(job_id) or abort(404)
         emails = store.job_emails(job_id)
         photos = [(e, a) for e in emails for a in (e.get("attachments") or [])
@@ -314,7 +317,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
                                next_stage=jobs_mod.next_stage(job["stage"]),
                                next_action=jobs_mod.NEXT_ACTION.get(job["stage"]),
                                stuck=jobs_mod.stuck_reason(job), note_current=jobs_mod.note_is_current(job),
-                               rates=pricing.get_rates(store), quote_in=quote_prefill(job),
+                               rates=pricing.get_rates(store), quote_in=quote_in or quote_prefill(job),
+                               open_quote=open_quote,
                                quotes=store.quotes(job_id), money=pricing.money)
 
     @app.post("/jobs/<int:job_id>/stage")
@@ -351,7 +355,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
                 for e in errors:
                     flash(e, "error")
                 return render_template("prices.html", rates={**pricing.get_rates(store), **request.form.to_dict()},
-                                       fields=pricing.RATE_FIELDS, back=request.form.get("next"))
+                                       fields=pricing.RATE_FIELDS, back=safe_next(request.form.get("next")))
             pricing.save_rates(store, rates)
             flash("Prices saved.", "ok")
             return redirect(safe_next(request.form.get("next")) or url_for("prices"))
@@ -381,13 +385,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
                 result = pricing.calculate(rates, q)
             except ValueError as exc:
                 errors = [str(exc)]
+        if not errors and not result["total"]:
+            errors = ["The quote comes to $0. Fill in the numbers or set your prices first."]
         if errors:
+            # Show the form again with what was typed, so nothing has to be re-entered.
             for e in errors:
                 flash(e, "error")
-            return redirect(url_for("job_view", job_id=job_id) + "#quote")
-        if not result["total"]:
-            flash("The quote comes to $0. Fill in the numbers or set your prices first.", "error")
-            return redirect(url_for("job_view", job_id=job_id) + "#quote")
+            return render_job(job_id, quote_in=q, open_quote=True), 422
         target = customer_email_for(job) if request.form.get("action") == "draft" else None
         if request.form.get("action") == "draft" and not target:
             flash("Saved, but this job has no email from the customer to draft the quote on.", "error")

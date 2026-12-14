@@ -40,9 +40,15 @@ def _dec(value: Any) -> Optional[Decimal]:
     """'$1,250.50' -> Decimal('1250.50'); '' -> None. Raises ValueError for junk or negatives."""
     if value is None:
         return None
-    s = str(value).strip().replace("$", "").replace(",", "").replace(" ", "")
+    s = str(value).strip().replace("$", "").replace(" ", "")
     if s == "":
         return None
+    if "," in s:
+        if not re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d+)?", s):
+            raise ValueError(f"“{value}”: use a dot for decimals, e.g. 23.8")
+        s = s.replace(",", "")
+    if not re.fullmatch(r"\d*\.?\d+|\d+\.", s):
+        raise ValueError(f"“{value}” is not a number" if not s.startswith(("-", "−")) else f"“{value}” must be zero or more")
     try:
         d = Decimal(s)
     except InvalidOperation:
@@ -94,6 +100,7 @@ def save_rates(store, rates: Dict[str, str]) -> None:
 
 # --- one quote -------------------------------------------------------------------
 _EXTRA = re.compile(r"^\s*(?P<label>.*?)[\s:=\-–]*\$?\s*(?P<amount>\d[\d,]*(?:\.\d+)?)\s*$")
+_HONORIFICS = {"mr", "mrs", "ms", "miss", "dr", "prof", "mx", "sir"}
 
 
 def parse_extras(text: str) -> Tuple[List[Tuple[str, Decimal]], List[str]]:
@@ -101,6 +108,9 @@ def parse_extras(text: str) -> Tuple[List[Tuple[str, Decimal]], List[str]]:
     items, errors = [], []
     for line in (text or "").splitlines():
         if not line.strip():
+            continue
+        if re.search(r"(?:[-−]\$?\s*|−\s*\$?\s*)\d[\d,.]*\s*$", line) and not re.search(r"\s[-–]\s+\$?\d[\d,.]*\s*$", line):
+            errors.append(f"Extra “{line.strip()}”: discounts can't go in extras; lower the hours or a rate instead")
             continue
         m = _EXTRA.match(line)
         if not m:
@@ -190,25 +200,32 @@ def calculate(rates: Dict[str, Any], q: Dict[str, Any]) -> Dict[str, Any]:
 
     # Customer lines: markup is inside each line. Rounding goes into the parts line (their
     # price is a calculation anyway), so design time stays a clean hourly figure.
-    lines, main = [], None
+    lines: List[List[Any]] = []
+    idx = {}
     if marked["design"]:
-        lines.append(["Design and modeling", marked["design"]])
-        main = 0
+        idx["design"] = len(lines); lines.append(["Design and modeling", marked["design"]])
     if marked["parts"]:
-        main = len(lines)
-        lines.append([f"Parts ({_n(qty)})" if qty != 1 else "Part", marked["parts"]])
+        idx["parts"] = len(lines); lines.append([f"Parts ({_n(qty)})" if qty != 1 else "Part", marked["parts"]])
     if marked["setup"]:
-        lines.append(["Setup", marked["setup"]])
+        idx["setup"] = len(lines); lines.append(["Setup", marked["setup"]])
     for label, amount in extras:
         lines.append([label, amount])
     if minimum_add:
-        lines.append(["Small-order minimum", minimum_add])
-    if lines:
-        main = main or 0
-        lines[main][1] += round_add
-        lines = [[label, amount.quantize(CENT, ROUND_HALF_UP)] for label, amount in lines]
-        # Make the shown lines add up to the total exactly, whatever the cents did.
-        lines[main][1] += rounded - sum(a for _, a in lines)
+        idx["minimum"] = len(lines); lines.append(["Small-order minimum", minimum_add])
+    # Rounding goes on a calculated line (parts, setup, minimum), never on the owner's own
+    # extras or the hourly design figure; with none of those it gets a line of its own.
+    if round_add:
+        target = next((idx[k] for k in ("parts", "setup", "minimum") if k in idx), None)
+        if target is None:
+            idx["rounding"] = target = len(lines); lines.append(["Handling", Decimal(0)])
+        lines[target][1] += round_add
+    lines = [[label, amount.quantize(CENT, ROUND_HALF_UP)] for label, amount in lines]
+    # Make the lines add up to the total exactly: the cent or two lost to rounding each line
+    # goes on the largest line, so no line can be pushed below zero.
+    drift = rounded - sum(a for _, a in lines)
+    if lines and drift:
+        max(lines, key=lambda l: l[1])[1] += drift
+    lines = [l for l in lines if l[1] > 0]
     shipping = shipping.quantize(CENT, ROUND_HALF_UP)
     if shipping:
         lines.append(["Shipping", shipping])
@@ -248,10 +265,22 @@ def to_json(result: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def first_name(display: str) -> str:
+    """'Smith, John' -> 'John'; 'Dr. Jane Doe' -> 'Jane'; '' -> 'there'."""
+    d = (display or "").strip()
+    if "," in d:
+        d = d.split(",", 1)[1].strip() or d.split(",", 1)[0].strip()
+    for tok in d.split():
+        t = tok.strip(".,;:'\"()<>~")
+        if t and t.lower() not in _HONORIFICS and not "@" in t:
+            return t
+    return "there"
+
+
 def quote_email(job: Dict[str, Any], result: Dict[str, Any], itemize: bool, greeting_name: str,
                 signature: str = "") -> str:
     """The quote as an email, written from the numbers alone: no AI, so no made-up prices."""
-    name = (greeting_name or "").split()[0] if (greeting_name or "").strip() else "there"
+    name = first_name(greeting_name)
     title = (job.get("title") or "your part").strip()
     out = [f"Hi {name},", "", f"Thanks for the details. Here's the quote for {title}:", ""]
     if itemize and len(result["lines"]) > 1:

@@ -35,7 +35,7 @@
 </div>
 
 {# Quote: worked out from the price list, written without AI #}
-{% set qopen = job.stage in ('quote requested', 'quoted') or not quotes %}
+{% set qopen = open_quote or job.stage in ('quote requested', 'quoted') or not quotes %}
 <details class="card quote" id="quote" {{ 'open' if qopen }}>
   <summary><h2 style="display:inline">Quote</h2>{% if job.latest_quote %} <span class="muted">· {{ job.latest_quote.total|usd }} on {{ job.latest_quote.created_at|localtime('%b %-d') }}</span>{% endif %}</summary>
   {% if not rates.is_set %}<div class="nudge">Set your prices once and every quote is worked out for you. <a href="{{ url_for('prices', next=url_for('job_view', job_id=job.id)) }}">Set prices ›</a></div>{% endif %}

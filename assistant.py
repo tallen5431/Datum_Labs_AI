@@ -365,6 +365,19 @@ def _norm_span(text: str) -> str:
     return re.sub(r"\s+", " ", t)
 
 
+def _value(text: str):
+    """'1,250.00' -> Decimal('1250'); '2.5k' -> Decimal('2500'); junk -> None."""
+    from decimal import Decimal, InvalidOperation
+    t = text.lower().replace(",", "").strip(".")
+    mult = 1
+    if t.endswith("k"):
+        t, mult = t[:-1], 1000
+    try:
+        return (Decimal(t) * mult).normalize()
+    except InvalidOperation:
+        return None
+
+
 def _digits(text: str) -> str:
     return re.sub(r"[,\s]", "", text)
 
@@ -374,13 +387,19 @@ def guard_facts(draft: str, source: str, instructions: str = "") -> tuple:
 
     A figure is kept only if it appears in the email or in the owner's instructions.
     Returns (text, flags)."""
-    known = _digits((source + " " + (instructions or "")).lower())
     known_words = (source + " " + (instructions or "")).lower()
+    # Every number written anywhere in the email or the owner's words, by value, so $154
+    # matches "154.00" but $15 or $54 do not.
+    known_values = set()
+    for n in re.findall(r"\d[\d,]*(?:\.\d+)?", known_words):
+        v = _value(n)
+        if v is not None:
+            known_values.add(v)
     flags: List[str] = []
 
     def money(m):
-        amount = re.sub(r"[^\d.]", "", m.group(0))
-        if amount and amount in known:
+        v = _value(re.sub(r"(?i)[^\d.,k]", "", m.group(0)))
+        if v is not None and v in known_values:
             return m.group(0)
         flags.append(f"made-up price {m.group(0).strip()!r} replaced with [price]")
         return "[price]"
@@ -389,7 +408,7 @@ def guard_facts(draft: str, source: str, instructions: str = "") -> tuple:
 
     def duration(m):
         phrase = _norm_span(m.group(0))
-        if phrase in norm_known:
+        if re.search(r"(?<![\w.-])" + re.escape(phrase) + r"(?![\w])", norm_known):
             return m.group(0)
         flags.append(f"made-up timescale {m.group(0)!r} replaced with [timeline]")
         return "[timeline]"

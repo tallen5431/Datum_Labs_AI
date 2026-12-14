@@ -94,21 +94,29 @@ class Poller:
             self._run_lock.release()
 
     def maybe_backup(self, now: Optional[dt.datetime] = None, force: bool = False) -> Optional[str]:
-        """Once a day, at or after BACKUP_TIME (local), copy the database. A missed night is
-        made up the next time the app runs. Never stops mail syncing."""
-        t = self.settings.backup_time
+        """Back up once per day: due when the last good backup is older than the most recent
+        BACKUP_TIME (local). A night the app was off is made up on its next sync, whatever the
+        time. A failure is retried at the next BACKUP_TIME, not every few minutes."""
         local = (now or utcnow()).astimezone()
-        today = local.date().isoformat()
+        slot = None
         if not force:
+            t = self.settings.backup_time
             if not t:
                 return None
             try:
                 hh, mm = (int(x) for x in t.split(":", 1))
+                slot = local.replace(hour=hh, minute=mm, second=0, microsecond=0)
             except ValueError:
                 logger.warning("BACKUP_TIME %r is not HH:MM", t)
                 return None
-            if (local.hour, local.minute) < (hh, mm) or self.store.get_kv("backup_day") == today:
+            if local < slot:
+                slot -= dt.timedelta(days=1)
+            last = self.store.get_kv("backup_last")
+            if last and dt.datetime.fromisoformat(last) >= slot:
                 return None
+            if self.store.get_kv("backup_tried") == slot.isoformat():
+                return None
+            self.store.set_kv("backup_tried", slot.isoformat())
         try:
             path = backup.make_backup(self.settings.db_path,
                                       backup.backup_dir(self.settings.db_path, self.settings.backup_dir),
@@ -116,11 +124,8 @@ class Poller:
         except Exception as exc:
             logger.error("Backup failed: %s", exc)
             self.store.set_kv("backup_error", f"{utcnow().isoformat()} {exc}")
-            if not force:
-                self.store.set_kv("backup_day", today)   # try again tomorrow, not every 5 minutes
             return None
-        self.store.set_kv("backup_day", today)
-        self.store.set_kv("backup_last", utcnow().isoformat())
+        self.store.set_kv("backup_last", local.astimezone(dt.timezone.utc).isoformat())
         self.store.set_kv("backup_error", "")
         logger.info("Backed up to %s", path)
         return path

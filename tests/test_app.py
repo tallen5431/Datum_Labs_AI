@@ -1265,8 +1265,10 @@ def test_quote_flow_in_the_app(ctx):
     j = store.get_job(job["id"])
     assert j["latest_quote"]["total"] == "154.00" and j["stage"] == "quote requested"
     assert "$154" in c.get("/jobs").get_data(as_text=True)
-    # A status update may now mention the quoted price: it's a real fact.
-    assert "Latest quote: $154" in jobs_mod.facts_for_draft(j)[1]
+    # Once it has gone out (Quoted), a status update may mention the price: it's a real fact.
+    assert "Latest quote" not in jobs_mod.facts_for_draft(j)[1]
+    store.set_job_stage(job["id"], "quoted")
+    assert "Latest quote: $154" in jobs_mod.facts_for_draft(store.get_job(job["id"]))[1]
 
 
 def test_zero_quote_is_not_saved(ctx):
@@ -1303,8 +1305,9 @@ def test_backup_runs_once_a_day_after_its_time(ctx, tmp_path):
     local = _dt.datetime.now().astimezone()
     early = local.replace(hour=1, minute=0)
     late = local.replace(hour=3, minute=0)
-    assert poller.maybe_backup(early) is None
-    first = poller.maybe_backup(late)
+    assert poller.maybe_backup(early)                                  # never backed up: catch up now
+    assert poller.maybe_backup(early.replace(minute=30)) is None       # done since last night's 02:30
+    first = poller.maybe_backup(late)                                  # today's 02:30 has passed
     assert first and store.get_kv("backup_last")
     assert poller.maybe_backup(late.replace(hour=4)) is None          # already done today
     c = app.test_client()
@@ -1337,3 +1340,99 @@ def test_rounding_lands_on_the_parts_line_and_lines_always_sum():
         assert all(a >= 0 for _, a in r["lines"])
         if rnd != "0":
             assert r["subtotal"] % D(rnd) == 0
+
+
+# --- Fixes from the quote/backup review ---------------------------------------------
+def test_discounts_and_decimal_commas_are_refused_not_misread():
+    assert pricing.parse_extras("Discount: -5")[1] and pricing.parse_extras("Discount −5")[1]
+    assert pricing.parse_extras("Paint - 12") == ([("Paint", D("12"))], [])
+    assert pricing.parse_extras("M3 inserts x4: 2.50") == ([("M3 inserts x4", D("2.50"))], [])
+    for bad in ("23,8", "1.234,56", "1e9", "NaN", "Infinity"):
+        assert pricing.parse_quote({"grams": bad})[1], bad
+    assert pricing.parse_quote({"grams": "1,250.5"})[1] == []
+
+
+def test_customer_lines_never_negative_or_zero():
+    import itertools
+    rates = {"material_per_g": "0.03", "print_per_hour": "1.7", "labor_per_hour": "35", "setup_fee": "5",
+             "markup_pct": "12.5", "round_to": "0"}
+    for g, h, dh in itertools.product(("0", "0.05", "0.33", "7.7"), ("0", "0.01", "0.7"), ("0", "0.1", "0.37")):
+        r = pricing.calculate(rates, {"qty": "1", "grams": g, "print_hours": h, "design_hours": dh,
+                                      "extras": "Bit: 0.004"})
+        assert all(a > 0 for _, a in r["lines"]) and sum(a for _, a in r["lines"]) == r["total"]
+
+
+def test_rounding_never_changes_an_extra_or_the_design_rate():
+    r = pricing.calculate({"round_to": "5"}, {"extras": "Reprint fee: 12.30"})
+    assert ("Reprint fee", D("12.30")) in r["lines"] and r["total"] == D("15")
+    r = pricing.calculate({"labor_per_hour": "35", "round_to": "5"}, {"design_hours": "1.1"})
+    assert ("Design and modeling", D("38.50")) in r["lines"]
+
+
+def test_greeting_names():
+    assert [pricing.first_name(n) for n in ("Smith, John", "Dr. Jane Doe", "~wanda", "x@y.com", "")] == \
+        ["John", "Jane", "wanda", "there", "there"]
+
+
+def test_rejected_quote_keeps_what_was_typed(ctx):
+    app, store, mail, llm, sent = ctx
+    app.config["POLLER"].sync_once()
+    [job] = store.jobs()
+    store.set_job_stage(job["id"], "printing")
+    r = app.test_client().post(f"/jobs/{job['id']}/quote", data={"qty": "4", "grams": "30 g", "print_hours": "2.5",
+                                                                 "extras": "Inserts: 4", "action": "draft"})
+    html = r.get_data(as_text=True)
+    assert r.status_code == 422 and 'value="2.5"' in html and "Inserts: 4" in html and 'value="30 g"' in html
+    assert 'id="quote" open' in html and "is not a number" in html
+
+
+def test_price_list_back_link_is_never_a_script(ctx):
+    app, store, mail, llm, sent = ctx
+    html = app.test_client().post("/prices", data={"material_per_g": "abc", "next": "javascript:alert(1)"}).get_data(as_text=True)
+    assert "javascript:" not in html
+
+
+def test_quote_facts_match_whole_values_and_only_once_sent():
+    trusted = "Latest quote: $154.00 total, lead time 12 business days"
+    out, flags = guard_facts("Total $154, a $15 deposit, $54 shipping, ready in 12 business days or 2 business days.",
+                             "email", trusted)
+    assert "$154" in out and "12 business days" in out and out.count("[price]") == 2 and "[timeline]" in out
+    job = {"stage": "quote requested", "stage_changed_at": _iso(1), "note": "", "note_updated_at": None,
+           "latest_quote": {"total": "154.00", "lead_time": ""}}
+    assert "154" not in jobs_mod.facts_for_draft(job)[1]          # saved, not sent
+    job["stage"] = "quoted"
+    assert "$154.00" in jobs_mod.facts_for_draft(job)[1]
+
+
+def test_two_backups_at_once_both_good(tmp_path):
+    import os
+    import threading
+    store = Store(str(tmp_path / "b.db"))
+    store.set_kv("k", "v")
+    out, errs = tmp_path / "Backups [NAS]", []
+    when = _dt.datetime(2026, 12, 14, 2, 30)
+    def run():
+        try:
+            backup_mod.make_backup(str(tmp_path / "b.db"), str(out), keep=1, now=when)
+        except Exception as exc:  # pragma: no cover
+            errs.append(exc)
+    ts = [threading.Thread(target=run) for _ in range(4)]
+    [t.start() for t in ts]; [t.join() for t in ts]
+    files = backup_mod.list_backups(str(out))
+    assert not errs and len(files) == 1 and len(os.listdir(out)) == 1     # glob chars in the path, no temp files left
+    raw = tmp_path / "r.db"
+    raw.write_bytes(_gzip.open(files[0]).read())
+    assert _sqlite3.connect(raw).execute("SELECT value FROM kv WHERE key='k'").fetchone()[0] == "v"
+
+
+def test_late_backup_time_still_runs_every_day(ctx):
+    app, store, mail, llm, sent = ctx
+    poller = app.config["POLLER"]
+    poller.settings.backup_time = "23:58"
+    start = _dt.datetime(2026, 12, 1, 0, 1).astimezone()
+    days = set()
+    for i in range(0, 10 * 24 * 60, 5 * 12 * 6):                   # every 6 hours for 10 days
+        t = start + _dt.timedelta(minutes=i)
+        if poller.maybe_backup(t):
+            days.add(t.date())
+    assert len(days) >= 9

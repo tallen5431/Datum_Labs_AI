@@ -233,7 +233,9 @@ def facts_for_draft(job: Dict[str, Any], now: Optional[dt.datetime] = None) -> T
         shown[0] += f" (since {since.strftime('%b')} {since.day})"
     trusted = [f"Stage: {label}"]
     q = job.get("latest_quote")
-    if q and q.get("total"):
+    # A quote is a fact only once it has gone out: the job has moved on to Quoted or later.
+    sent = job.get("stage") in STAGES and STAGES.index(job["stage"]) >= STAGES.index("quoted")
+    if q and q.get("total") and sent:
         line = f"Latest quote: ${q['total']} total" + (f", lead time {q['lead_time']}" if q.get("lead_time") else "")
         shown.append(line)
         trusted.append(line)

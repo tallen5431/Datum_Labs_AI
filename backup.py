@@ -13,12 +13,15 @@ import logging
 import os
 import shutil
 import sqlite3
+import threading
+import uuid
 from typing import List, Optional
 
 logger = logging.getLogger(__name__)
 
 PREFIX = "datum-"
 SUFFIX = ".db.gz"
+_LOCK = threading.Lock()   # one backup at a time (nightly run, "Back up now", double taps)
 
 
 def backup_dir(db_path: str, configured: str = "") -> str:
@@ -30,11 +33,17 @@ def backup_dir(db_path: str, configured: str = "") -> str:
 
 def make_backup(db_path: str, dest_dir: str, keep: int = 14, now: Optional[dt.datetime] = None) -> str:
     """Write dest_dir/datum-YYYY-MM-DD-HHMM.db.gz and prune to the newest `keep`. Returns the path."""
+    with _LOCK:
+        return _make_backup(db_path, dest_dir, keep, now)
+
+
+def _make_backup(db_path: str, dest_dir: str, keep: int, now: Optional[dt.datetime]) -> str:
     os.makedirs(dest_dir, mode=0o700, exist_ok=True)
     stamp = (now or dt.datetime.now().astimezone()).strftime("%Y-%m-%d-%H%M")
     final = os.path.join(dest_dir, f"{PREFIX}{stamp}{SUFFIX}")
-    tmp_db = final + ".tmp.db"
-    tmp_gz = final + ".tmp"
+    tag = uuid.uuid4().hex[:8]
+    tmp_db = os.path.join(dest_dir, f".tmp-{tag}.db")
+    tmp_gz = os.path.join(dest_dir, f".tmp-{tag}.gz")
     try:
         src = sqlite3.connect(db_path)
         try:
@@ -45,10 +54,13 @@ def make_backup(db_path: str, dest_dir: str, keep: int = 14, now: Optional[dt.da
                 dst.close()
         finally:
             src.close()
-        check = sqlite3.connect(tmp_db)
+        # Read-only, so a missing copy is an error rather than a new empty database.
+        check = sqlite3.connect(f"file:{tmp_db}?mode=ro", uri=True)
         try:
             if check.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise RuntimeError("the backup copy failed its integrity check")
+            if not check.execute("SELECT count(*) FROM sqlite_master WHERE type='table'").fetchone()[0]:
+                raise RuntimeError("the backup copy is empty")
         finally:
             check.close()
         with open(tmp_db, "rb") as fin, gzip.open(tmp_gz, "wb", compresslevel=6) as fout:
@@ -65,7 +77,7 @@ def make_backup(db_path: str, dest_dir: str, keep: int = 14, now: Optional[dt.da
 
 def list_backups(dest_dir: str) -> List[str]:
     """Newest first."""
-    return sorted(glob.glob(os.path.join(dest_dir, f"{PREFIX}*{SUFFIX}")), reverse=True)
+    return sorted(glob.glob(os.path.join(glob.escape(dest_dir), f"{PREFIX}*{SUFFIX}")), reverse=True)
 
 
 def prune(dest_dir: str, keep: int) -> None:
