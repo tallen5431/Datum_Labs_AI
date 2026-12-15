@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from store import Store, norm_subject, utcnow
 
-# In order. The last two close the job.
+# In order. "paid" closes a finished job; "lost" (only in ALL_STAGES) closes one that didn't go ahead.
 STAGES = ["quote requested", "quoted", "approved", "modeling", "printing", "shipped", "paid"]
 CLOSED = ("paid", "lost")
 ALL_STAGES = STAGES + ["lost"]
@@ -62,11 +62,6 @@ def _parse(iso: Optional[str]) -> Optional[dt.datetime]:
     except ValueError:
         return None
     return d if d.tzinfo else d.replace(tzinfo=dt.timezone.utc)
-
-
-def days_since(iso: Optional[str], now: Optional[dt.datetime] = None) -> Optional[int]:
-    d = _parse(iso)
-    return None if d is None else max(0, ((now or utcnow()) - d).days)
 
 
 def stuck_reason(job: Dict[str, Any], now: Optional[dt.datetime] = None) -> Optional[str]:
@@ -118,6 +113,11 @@ def job_title(subject: str) -> str:
     title = original[pos:pos + len(t)] if pos >= 0 else t
     title = (title or subject or "New job").strip()[:80]
     return title[:1].upper() + title[1:]
+
+
+def initial_stage(email: Dict[str, Any]) -> str:
+    """Where a new job starts: waiting for a price, or already agreed work."""
+    return "quote requested" if email.get("category") == "quote/sales" else "approved"
 
 
 CUTOFF_KEY = "jobs_auto_since"
@@ -180,9 +180,8 @@ def assign(store: Store, email: Dict[str, Any], cutoff: Optional[str] = None) ->
             or (email.get("category") != "quote/sales" and store.recently_closed_job(sender))):
         store.link_email(email["id"], NOT_A_JOB)
         return None
-    stage = "quote requested" if email.get("category") == "quote/sales" else "approved"
     job_id = store.create_job(job_title(email.get("subject")), email.get("sender_name") or "",
-                              sender, stage, now=email.get("received_at"))
+                              sender, initial_stage(email), now=email.get("received_at"))
     store.link_email(email["id"], job_id)
     return job_id
 

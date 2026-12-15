@@ -11,7 +11,7 @@ import threading
 from typing import Callable, Optional
 
 from assistant import DEFAULT_REPLY_OPTIONS, draft_reply, triage
-from config import Settings, logger
+from config import Settings, logger, fmt
 from store import Store, utcnow
 
 _lock = threading.Lock()
@@ -52,7 +52,7 @@ def run_test(store: Store, client, settings: Settings, record: Callable, count: 
                     break
         msg = (f"Tested {model} on {done} email{'s' if done != 1 else ''}"
                + (f", {failed} failed" if failed else "")
-               + f" ({utcnow().astimezone().strftime('%a %-I:%M %p')}).")
+               + f" ({fmt(utcnow().astimezone(), '%a %-I:%M %p')}).")
         store.set_kv(STATUS_KEY, msg)
         return msg
     finally:

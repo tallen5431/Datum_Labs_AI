@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import json
+import datetime as dt
 import re
 import time
 from typing import Any, Callable, Dict, List, Optional
 
+from jobs import STAGES
 from ollama_client import OllamaClient, parse_json_reply
 
 PRIORITIES = ("urgent", "high", "normal", "low")
@@ -100,6 +101,10 @@ _SPEC_STOP = {"the", "and", "with", "for", "per", "each", "one", "of", "a", "an"
               "thick", "thickness", "diameter", "opening", "hole", "number", "model"}
 
 
+_COUNT_WORDS = {"piece", "pieces", "pcs", "pc", "unit", "units", "qty", "quantity", "part", "parts",
+                "item", "items", "copy", "copies", "x"}
+
+
 def _tokens(text: str) -> List[str]:
     t = re.sub(r"(?<=\d),(?=\d{1,2}\b)", ".", text.lower())   # 23,8 mm -> 23.8 mm
     t = re.sub(r"(?<=\d),(?=\d{3}\b)", "", t)                  # 1,000 -> 1000
@@ -130,6 +135,8 @@ def grounded_specs(specs: List[str], e: Dict[str, Any]) -> List[str]:
 
     def number_ok(spec_toks: List[str], i: int) -> bool:
         nxt = next((t for t in spec_toks[i + 1:i + 2] if t.isalpha() and t not in ("x", "by")), None)
+        if nxt in _COUNT_WORDS:
+            nxt = None   # "4 pieces" for "4 center caps": the count is what matters
         for j, t in enumerate(text):
             if not _same_number(spec_toks[i], t):
                 continue
@@ -228,10 +235,12 @@ def _as_list(value) -> list:
     """Models sometimes send a list as one string: "Do A, Do B, Ask C". Split it up.
     Splits on newlines, semicolons, and commas followed by a capital letter, so
     "4 caps, possibly more" stays whole."""
-    if not value:
+    if not value or isinstance(value, bool):
         return []
-    if isinstance(value, str):
-        value = [value]
+    if isinstance(value, dict):
+        value = list(value.values())
+    elif not isinstance(value, (list, tuple)):
+        value = [value]   # a lone string, number or true: never crash on odd model output
     out = []
     for v in value:
         out += [p for p in re.split(r"\s*(?:\n|;|,\s*(?=[A-Z]))\s*", str(v).strip()) if p.strip()]
@@ -259,8 +268,15 @@ def normalize_triage(data: Dict[str, Any]) -> Dict[str, Any]:
         r"(?i)\b(please send|send (me|us) your|your quote|by (mon|tues|wednes|thurs|fri|satur|sun)day|"
         r"by (tomorrow|next week|the end of))|\$\s?\d", o)][:3]
     specs = [str(x).strip()[:120] for x in _as_list(data.get("specs")) if str(x).strip()][:12]
+    if due:
+        try:
+            due = dt.date.fromisoformat(due[:10]).isoformat()
+        except ValueError:
+            due = None   # "12/20/2026" or "Friday" would sort wrongly as text; the log flags it
     if category in ("cold outreach", "newsletter", "spam"):
-        due = None  # a sales pitch's "within 3 days" is not our deadline
+        # The prompt defines these as low priority. A pitch that says "URGENT, reply today"
+        # must not reach your phone as urgent, need a reply, or set our deadline.
+        due, priority, needs, options = None, "low", False, []
     return {"summary": str(data.get("summary") or "").strip(), "priority": priority,
             "category": category, "needs_reply": bool(needs), "action_items": items,
             "due_date": due, "reply_options": options, "specs": specs, "version": PROMPT_VERSION}
@@ -302,13 +318,11 @@ def draft_reply(client: OllamaClient, email_row: Dict[str, Any], instructions: s
         record(kind="draft", email=email_row, stats=stats,
                instructions=instructions + (f"\n[job facts]\n{job_facts}" if job_facts.strip() else ""),
                raw=raw, seconds=time.monotonic() - start,
-               flags=draft_flags(raw, bool(signature), _email_text(email_row) + known,
+               flags=draft_flags(raw,
                                  owner_text=known, job_stage=job_stage) + fixes)
     return body
 
 
-# Job stages in order (kept here so the assistant doesn't import the jobs module).
-STAGE_ORDER = ["quote requested", "quoted", "approved", "modeling", "printing", "shipped", "paid"]
 
 _CHATTER = re.compile(r"(?i)^\s*(here is|here's|sure|certainly|below is)\b[^\n]*\n+")
 _SIGNOFF = re.compile(r"(?i)^\s*(best( regards| wishes)?|kind regards|warm regards|regards|sincerely|"
@@ -342,7 +356,7 @@ def clean_draft(text: str, signature: str = "") -> str:
 _NUM_WORD = r"(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|a few|a couple of|several|a|an)"
 _DURATION = re.compile(rf"(?i)\b{_NUM_WORD}(?:\s*(?:-|–|to)\s*{_NUM_WORD})?\s+(?:business\s+|working\s+)?"
                        r"(?:days?|weeks?|months?|hours?)\b")
-_MONEY = re.compile(r"(?i)(?:US\s?)?\$\s?\d[\d,]*(?:\.\d+)?(?:[kK]\b)?|\b\d[\d,]*(?:\.\d+)?\s?(?:USD|dollars)\b")
+_MONEY = re.compile(r"(?i)(?:US\s?)?\$\s?\d+(?:,\d{3})*(?:\.\d+)?(?:[kK]\b)?|\b\d+(?:,\d{3})*(?:\.\d+)?\s?(?:USD|dollars)\b")
 
 
 _DAYS = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
@@ -350,6 +364,7 @@ _MONTHS = r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|
 _REL = r"(?:tomorrow|next (?:week|month)|this (?:week|weekend|month)|(?:the )?end of (?:the )?(?:day|week|month))"
 _WHEN = re.compile(rf"(?i)\b(?:(?:by|on|until|before|next|this)\s+{_DAYS}"
                    rf"|(?:(?:by|on|until|before)\s+)?(?:{_MONTHS}\.?\s+\d{{1,2}}(?:st|nd|rd|th)?\b|the\s+\d{{1,2}}(?:st|nd|rd|th))"
+                   rf"|(?:(?:by|on|until|before)\s+)?\d{{1,2}}/\d{{1,2}}(?:/\d{{2,4}})?"
                    rf"|(?:by|until|before)\s+(?:today|tonight|{_REL})|{_REL})\b")
 _WHEN_PREFIX = re.compile(r"(?i)^(?:by|on|until|before|next|this)\s+")
 _NUMBERS = {"one": "1", "two": "2", "three": "3", "four": "4", "five": "5", "six": "6", "seven": "7",
@@ -378,23 +393,33 @@ def _value(text: str):
         return None
 
 
-def _digits(text: str) -> str:
-    return re.sub(r"[,\s]", "", text)
-
-
 def guard_facts(draft: str, source: str, instructions: str = "") -> tuple:
     """Replace prices and timescales the model made up with [price] / [timeline].
 
     A figure is kept only if it appears in the email or in the owner's instructions.
     Returns (text, flags)."""
     known_words = (source + " " + (instructions or "")).lower()
-    # Every number written anywhere in the email or the owner's words, by value, so $154
-    # matches "154.00" but $15 or $54 do not.
+    # Prices the draft may use, compared by value ($154 matches "154.00"; $15 does not):
+    # every number the owner wrote, but from the email only amounts written as money or
+    # next to a money word. A quantity ("4 caps"), a size, or the time in the Date header
+    # never vouches for a price.
     known_values = set()
-    for n in re.findall(r"\d[\d,]*(?:\.\d+)?", known_words):
+
+    def add(n: str) -> None:
         v = _value(n)
         if v is not None:
             known_values.add(v)
+
+    for n in re.findall(r"\d[\d,]*(?:\.\d+)?", (instructions or "")):
+        add(n)
+    email_text = re.sub(r"(?im)^(from|date|history|attachments( \(\d+\))?):.*$", " ", source)
+    for m in _MONEY.finditer(email_text):
+        add(re.sub(r"(?i)[^\d.,k]", "", m.group(0)))
+    for m in re.finditer(r"(?i)\b(?:price|cost|costs|budget|total|pay|paid|fee|charge|rate|quote[ds]?|spend)"
+                         r"\W+(?:\w+\W+){0,3}?\$?(\d[\d,]*(?:\.\d+)?)", email_text):
+        add(m.group(1))
+    for m in re.finditer(r"(?i)(\d[\d,]*(?:\.\d+)?)\s*(?:usd|dollars|bucks|each|per (?:piece|part|unit))\b", email_text):
+        add(m.group(1))
     flags: List[str] = []
 
     def money(m):
@@ -441,7 +466,7 @@ _CLAIMS = [
 ]
 
 
-def draft_flags(text: str, has_signature: bool, source: str = "", owner_text: str = "",
+def draft_flags(text: str, owner_text: str = "",
                 job_stage: Optional[str] = None) -> List[str]:
     flags = []
     t = text.strip()
@@ -462,9 +487,9 @@ def draft_flags(text: str, has_signature: bool, source: str = "", owner_text: st
                   r"\b(I'm|I am|we're|we are) attaching\b|\benclosed (is|are)\b", t)
             and not re.search(r"(?i)attach|enclos", owner_text)):
         flags.append("says something is attached, but nothing is")
-    from_stage = STAGE_ORDER.index(job_stage) if job_stage in STAGE_ORDER else -1
+    from_stage = STAGES.index(job_stage) if job_stage in STAGES else -1
     for pattern, needs in _CLAIMS:
-        if pattern.search(t) and from_stage < STAGE_ORDER.index(needs) and not pattern.search(owner_text):
+        if pattern.search(t) and from_stage < STAGES.index(needs) and not pattern.search(owner_text):
             flags.append("claims work or progress the model can't know about"
                          + (f" (the job is only at “{job_stage}”)" if job_stage else ""))
             break

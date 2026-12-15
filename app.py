@@ -23,13 +23,13 @@ import jobs as jobs_mod
 import pricing
 from ai_report import format_report, summary_line
 from assistant import DEFAULT_REPLY_OPTIONS, draft_reply, triage
-from config import Settings, load_settings, logger
+from config import Settings, fmt, load_settings, logger
 from mail import MailClient, get_attachments
 from ollama_client import OllamaClient
 from poller import Poller, wait_text
 from store import Store
 
-PAGE_SIZE = 50   # emails per page in All mail
+PAGE_SIZE = 50   # emails per page in Inbox → All
 
 
 def attention(rows: list) -> list:
@@ -62,7 +62,9 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
     # --- optional Basic Auth (turn on before exposing beyond your tailnet) ---
     @app.before_request
     def _auth():
-        if request.path in ("/healthz",) or not (settings.auth_user and settings.auth_password):
+        # The manifest and icon hold nothing private, and phones fetch them without the login.
+        if request.path in ("/healthz", "/manifest.webmanifest", "/static/icon.svg") \
+                or not (settings.auth_user and settings.auth_password):
             return None
         a = request.authorization
         if a and hmac.compare_digest(a.username or "", settings.auth_user) \
@@ -99,7 +101,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
             return "today"
         if delta == 1:
             return "tomorrow"
-        label = d.strftime("%a %b %-d")
+        label = fmt(d, "%a %b %-d")
         return f"overdue · {label}" if delta < 0 else label
 
     @app.template_filter("ago")
@@ -118,7 +120,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
             return f"{mins} min ago"
         if mins < 12 * 60:
             return f"{mins // 60}h ago"
-        return when.astimezone().strftime("%a %-I:%M %p")
+        return fmt(when.astimezone(), "%a %-I:%M %p")
 
     @app.template_filter("who")
     def _who(e: dict) -> str:
@@ -141,14 +143,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         return bool(re.match(pattern, value or ""))
 
     @app.template_filter("localtime")
-    def _localtime(iso: str, fmt: str = "%a %b %-d, %-I:%M %p") -> str:
+    def _localtime(iso: str, pattern: str = "%a %b %-d, %-I:%M %p") -> str:
         try:
             when = dt.datetime.fromisoformat(iso)
         except (TypeError, ValueError):
             return iso or ""
         if when.tzinfo is None:  # SQLite's datetime('now') is UTC without a zone
             when = when.replace(tzinfo=dt.timezone.utc)
-        return when.astimezone().strftime(fmt)
+        return fmt(when.astimezone(), pattern)
 
     @app.template_test("overdue")
     def _overdue(iso: str) -> bool:
@@ -178,14 +180,14 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
             new=store.new_since(now - dt.timedelta(hours=24)),
             backup_last=store.get_kv("backup_last"), backup_error=store.get_kv("backup_error"),
             greeting="Good morning" if now.hour < 12 else "Good afternoon" if now.hour < 18 else "Good evening",
-            today_label=now.strftime("%A, %B %-d"))
+            today_label=fmt(now, "%A, %B %-d"))
 
     @app.get("/inbox")
     def inbox():
         view = request.args.get("view", "attention")
         if view == "mail":
             q = request.args.get("q", "").strip()
-            page = max(0, request.args.get("page", 0, type=int))
+            page = min(max(0, request.args.get("page", 0, type=int)), 10**6)
             rows = store.all_mail(q, limit=PAGE_SIZE + 1, offset=page * PAGE_SIZE)
             return render_template("inbox.html", rows=rows[:PAGE_SIZE], view=view, q=q, page=page,
                                    more=len(rows) > PAGE_SIZE,
@@ -249,7 +251,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
 
     @app.get("/email/<int:email_id>.txt")
     def email_text(email_id: int):
-        """The whole email as plain text, for copy and paste (used by All mail)."""
+        """The whole email as plain text, for copy and paste (used by Inbox → All)."""
         e = store.get(email_id) or abort(404)
         when = _localtime(e.get("received_at"), "%a %b %-d %Y, %-I:%M %p")
         text = (f"From: {e.get('sender_name') or ''} <{e.get('sender_email')}>\nDate: {when}\n"
@@ -273,13 +275,13 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         if choice == "new":
             job_id = store.create_job(jobs_mod.job_title(row.get("subject")), row.get("sender_name") or "",
                                       row.get("sender_email") or "",
-                                      "quote requested" if row.get("category") == "quote/sales" else "approved")
+                                      jobs_mod.initial_stage(row))
             store.link_email(email_id, job_id)
             return redirect(url_for("job_view", job_id=job_id))
         if choice == "none":
             store.link_email(email_id, -1)
             flash("Not a job: it won't be added to one again.", "ok")
-        elif choice.isdigit() and store.get_job(int(choice)):
+        elif choice.isascii() and choice.isdigit() and len(choice) < 10 and store.get_job(int(choice)):
             store.link_email(email_id, int(choice))
             store.add_job_event(int(choice), "email", f"Email: {row.get('subject') or ''}", row.get("received_at"))
         return redirect(url_for("email_view", email_id=email_id))
@@ -319,7 +321,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
                                stuck=jobs_mod.stuck_reason(job), note_current=jobs_mod.note_is_current(job),
                                rates=pricing.get_rates(store), quote_in=quote_in or quote_prefill(job),
                                open_quote=open_quote,
-                               quotes=store.quotes(job_id), money=pricing.money)
+                               quotes=store.quotes(job_id))
 
     @app.post("/jobs/<int:job_id>/stage")
     def job_stage(job_id: int):
@@ -498,7 +500,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         if not request.form.get("until"):
             return redirect(url_for("email_view", email_id=email_id))
         store.snooze(email_id, until)
-        flash(f"Snoozed until {until.strftime('%a %-I:%M %p')}.", "ok")
+        flash(f"Snoozed until {fmt(until, '%a %-I:%M %p')}.", "ok")
         return redirect(url_for("inbox"))
 
     @app.post("/email/<int:email_id>/retriage")
@@ -583,8 +585,15 @@ def edit_note(ai_text: str | None, final: str) -> str:
 
 
 def safe_next(target: str | None) -> str:
-    """Only follow redirects back into this app."""
-    return target if target and target.startswith("/") and not target.startswith("//") else ""
+    """Only follow redirects back into this app: a plain path like /jobs/3. Backslashes,
+    tabs and other tricks that browsers turn into another site (//evil.com) are refused."""
+    from urllib.parse import urlsplit
+    if not target or not target.startswith("/") or target.startswith("//"):
+        return ""
+    if "\\" in target or any(ord(c) < 33 or c == "\x7f" for c in target):
+        return ""
+    parts = urlsplit(target)
+    return target if not parts.scheme and not parts.netloc else ""
 
 
 def snooze_until(choice: str, now: dt.datetime | None = None) -> dt.datetime:

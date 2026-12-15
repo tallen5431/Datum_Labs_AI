@@ -8,7 +8,6 @@ Logs in read-only, lists your folders, and counts recent emails. Changes nothing
 from __future__ import annotations
 
 import imaplib
-import os
 import sys
 
 
@@ -37,13 +36,17 @@ def main() -> int:
     _, folders = conn.list()
     names = [f.decode().rsplit(' "/" ', 1)[-1].strip('"') for f in folders or []]
     print("Login OK. Folders:", ", ".join(names))
-    if m.drafts_folder not in names:
-        print(f"Note: no folder named '{m.drafts_folder}'. Set MAIL_DRAFTS_FOLDER to one of the above.")
-    conn.select(m.folder, readonly=True)
+    wanted = [("MAIL_FOLDERS", f) for f in m.folders] + [("MAIL_SENT_FOLDER", m.sent_folder),
+              ("MAIL_DRAFTS_FOLDER", m.drafts_folder)] + [("MAIL_HISTORY_FOLDERS", f) for f in m.history_folders]
+    for setting, name in wanted:
+        if name and name not in names:
+            print(f"Note: no folder named '{name}' ({setting}). Use one of the folders above.")
+    inbox = m.folders[0] if m.folders else m.folder
+    conn.select(inbox, readonly=True)
     import datetime as dt
     since = (dt.date.today() - dt.timedelta(days=m.lookback_days)).strftime("%d-%b-%Y")
     _, data = conn.uid("search", None, "SINCE", since)
-    print(f"{len((data[0] or b'').split())} emails in {m.folder} from the last {m.lookback_days} days.")
+    print(f"{len((data[0] or b'').split())} emails in {inbox} from the last {m.lookback_days} days.")
     conn.logout()
     return 0
 

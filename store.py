@@ -125,7 +125,8 @@ def norm_subject(subject: str) -> str:
     while True:
         new = re.sub(r"^(re|fw|fwd|aw|sv|vs|回复|答复|回覆|转发|轉寄)\s*(\[\d+\])?\s*[:：]\s*", "", s)
         if new == s:
-            return s
+            # No subject at all is not a thread: two unrelated emails must not be joined.
+            return "" if s in ("(no subject)", "no subject") else s
         s = new
 
 
@@ -239,21 +240,32 @@ class Store:
         sent = list(sent)
         if not sent:
             return 0
-        rows = self._rows("SELECT id, message_id, subject, sender_email, received_at "
-                          "FROM emails WHERE replied_at IS NULL")
+        # Index the sent mail once: by the Message-IDs it answers, and by (subject, recipient).
+        by_id: Dict[str, str] = {}
+        by_subject: Dict[tuple, List[str]] = {}
+        for m in sent:
+            for mid in m["ids"]:
+                by_id[mid] = min(by_id.get(mid, m["date"]), m["date"])
+            subj = norm_subject(m["subject"])
+            if subj:
+                for to in m["to"]:
+                    by_subject.setdefault((subj, to), []).append(m["date"])
+        rows = self._rows("SELECT id, message_id, subject, sender_email, received_at FROM emails "
+                          "WHERE replied_at IS NULL AND COALESCE(history, 0) = 0")
         closed = 0
         for r in rows:
-            subj = norm_subject(r["subject"])
-            for s in sent:
-                if s["date"] <= (r["received_at"] or ""):
-                    continue
-                if r["message_id"] in s["ids"] or (
-                        subj and subj == norm_subject(s["subject"]) and r["sender_email"] in s["to"]):
-                    self._exec("""UPDATE emails SET replied_at=?, snoozed_until=NULL,
-                                  status=CASE WHEN status IN ('open','snoozed') THEN 'done' ELSE status END
-                                  WHERE id=?""", (s["date"], r["id"]))
-                    closed += 1
-                    break
+            # Named in In-Reply-To/References: answered, whatever either clock said.
+            when = by_id.get(r["message_id"])
+            if when is None:
+                later = [d for d in by_subject.get((norm_subject(r["subject"]), r["sender_email"]), ())
+                         if d > (r["received_at"] or "")]
+                when = min(later) if later else None
+            if when is None:
+                continue
+            self._exec("""UPDATE emails SET replied_at=?, snoozed_until=NULL,
+                          status=CASE WHEN status IN ('open','snoozed') THEN 'done' ELSE status END
+                          WHERE id=?""", (when, r["id"]))
+            closed += 1
         return closed
 
     # --- who you have written to (from the Sent folder) ---
@@ -303,7 +315,8 @@ class Store:
         return [self.with_history(r) for r in self._rows(
             """SELECT * FROM emails WHERE (summary IS NULL AND COALESCE(history, 0) = 0)
                OR (status != 'done' AND COALESCE(triage_version, 1) < ?)
-               ORDER BY summary IS NOT NULL, received_at DESC LIMIT ?""", (version, limit))]
+               ORDER BY summary IS NOT NULL, triage_error IS NOT NULL, received_at DESC LIMIT ?""",
+            (version, limit))]
 
     def inbox(self, status: str = "open", limit: int = 200) -> List[Dict[str, Any]]:
         order = "snoozed_until" if status == "snoozed" else "received_at DESC"
@@ -446,11 +459,6 @@ class Store:
     def job_emails(self, job_id: int) -> List[Dict[str, Any]]:
         return self._rows("SELECT * FROM emails WHERE job_id=? ORDER BY received_at DESC", (job_id,))
 
-    def open_job_for(self, customer_email: str) -> Optional[Dict[str, Any]]:
-        """The customer's most recently active open job, if any."""
-        jobs = self.open_jobs_for(customer_email)
-        return jobs[0] if jobs else None
-
     def open_jobs_for(self, customer_email: str) -> List[Dict[str, Any]]:
         if not (customer_email or "").strip():
             return []
@@ -538,6 +546,8 @@ class Store:
     def log_sync(self, ok: bool, fetched: int, message: str = "") -> None:
         self._exec("INSERT INTO sync_log (ok, fetched, message) VALUES (?,?,?)",
                    (1 if ok else 0, fetched, message[:500]))
+        # Only the latest row is ever read; keep a few days for looking back by hand.
+        self._exec("DELETE FROM sync_log WHERE id <= (SELECT MAX(id) FROM sync_log) - 1000")
 
     def last_sync(self) -> Optional[Dict[str, Any]]:
         rows = self._rows("SELECT * FROM sync_log ORDER BY id DESC LIMIT 1")

@@ -7,7 +7,10 @@ A private, phone-friendly assistant for running Datum Labs. It starts with email
 - what is due this week
 - what else came in today
 
-**Inbox** has four views: Needs you, All open, Snoozed and Done.
+**Inbox** has five views: Needs you, Open, All, Snoozed and Done.
+
+**Jobs** tracks each piece of customer work from quote request to paid, with quotes and notes.
+**Tasks** lists the to-dos pulled out of your emails.
 
 **What it does:**
 - **Reads your mail without changing it.** It watches INBOX plus Zoho's `Notification` and
@@ -18,7 +21,7 @@ A private, phone-friendly assistant for running Datum Labs. It starts with email
 - **Knows when you have replied.** It reads your Sent folder, so a reply sent from Outlook, your
   phone or Zoho's web mail closes the email and stops its waiting timer. If you reopen the email
   afterwards, it stays open.
-- **Keeps people from waiting.** Each email you owe a reply shows a `waiting 2d 6h` badge, which
+- **Keeps people from waiting.** Each email you owe a reply shows a badge such as `waiting 5 min`, `3h` or `2 days`, which
   turns red after `REPLY_REMIND_HOURS` (24 by default). You also get one reminder notification.
 - **Sends push notifications through [ntfy](https://ntfy.sh):**
   - urgent and high-priority mail as it arrives
@@ -32,11 +35,12 @@ A private, phone-friendly assistant for running Datum Labs. It starts with email
 - **Works on any device.** Add it to your phone's home screen to use it like an app. It works in
   light and dark mode.
 
-The plan for what comes next is in [docs/plan.html](docs/plan.html).
 
 ## Setup
 
-1. **Set up Zoho Mail (your provider):**
+1. On Ubuntu, install Python's venv support once: `sudo apt install python3-venv`.
+   Then `cp .env.example .env`. `.env` is git-ignored, so keep secrets there.
+2. **Set up Zoho Mail (your provider):**
    - In Zoho Mail on the web, open **Settings → Mail Accounts → IMAP Access** and turn IMAP
      **on**.
    - In your Zoho account (accounts.zoho.com), open **Security → App Passwords**, create one
@@ -45,13 +49,14 @@ The plan for what comes next is in [docs/plan.html](docs/plan.html).
    - In `.env`: `MAIL_IMAP_HOST=imappro.zoho.com` (use `.eu`, `.in` or `.com.au` if you log in
      to Zoho at one of those addresses), `MAIL_USER=` your full email address,
      `MAIL_PASSWORD=` the app password.
-   - Check it works: `.venv/bin/python check_mail.py`
-2. `cp .env.example .env` and fill it in. `.env` is git-ignored, so keep secrets there.
-3. Run `./Start.sh` (or `Start.bat` on Windows). It uses port 8075 by default, so it can run
-   next to Ollama Chat on 8070. You can also add it as a card in the HTTP Server Manager.
-4. **Phone access:** open `http://<server-tailscale-name>:8075` on your phone, then use
+3. Run `./Start.sh` (or `Start.bat` on Windows). The first run installs everything. It uses
+   port 8075 by default, so it can run next to Ollama Chat on 8070. You can also add it as a
+   card in the HTTP Server Manager.
+4. Check the mail login: `.venv/bin/python check_mail.py`. It also warns about any folder name
+   in `.env` that Zoho doesn't have.
+5. **Phone access:** open `http://<server-tailscale-name>:8075` on your phone, then use
    Add to Home Screen. Set `PUBLIC_URL` to that address so notification taps open the right email.
-5. **Notifications:** install the ntfy app and subscribe to the topic in `NTFY_URL`. Pick a long
+6. **Notifications:** install the ntfy app and subscribe to the topic in `NTFY_URL`. Pick a long
    random topic name, because anyone who knows the name can read it. For full privacy, self-host
    ntfy on the server.
 
@@ -60,7 +65,7 @@ If the app is reachable from outside your LAN or tailnet, set `DATUM_AUTH_USER` 
 
 ## Finding any email
 
-**Inbox → All mail** lists every email, newest first, whatever its status, with a search box
+**Inbox → All** lists every email, newest first, whatever its status, with a search box
 (name, subject or any words in the email). Besides the last `MAIL_LOOKBACK_DAYS`, it fills in
 older mail (`MAIL_HISTORY_DAYS`, default a year, plus the `Archive` folder) a batch at a time
 in the background. Older mail gets no AI summary or alerts until you tap **✨ Summarize**. Tap an email to open it in place: the summary,
@@ -175,6 +180,9 @@ All settings are in `.env.example`. The main ones:
 | `OWNER_NAME` | | Your name: the AI writes as you, and it's the default signature |
 | `BUSINESS_CONTEXT` | | One line about Datum Labs, so summaries and drafts get it right |
 | `EMAIL_SIGNATURE` | | Added to every draft (`\n` for new lines) |
+| `MAIL_MAX_PER_SYNC` | 50 | Most new emails read per folder per sync |
+| `DATUM_DB` | datum.db | Where the database lives |
+| `POLLER_ENABLED` | true | Set false to stop background syncing (testing) |
 
 ## Development
 
@@ -190,3 +198,11 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
 | `poller.py` | Background sync, alerts and reminders |
 | `store.py` | SQLite storage |
 | `app.py` | Web UI |
+| `jobs.py` | Jobs board: stages, filing emails into jobs, facts for status updates |
+| `pricing.py` | Quote calculator |
+| `backup.py` | Nightly database backups |
+| `config.py` | Settings from `.env` |
+| `notify.py` | Push notifications (ntfy) |
+| `ollama_client.py` | Talks to Ollama |
+| `ai_report.py`, `ai_test.py` | AI quality log report and model test runs |
+| `check_mail.py` | Tests the mail login |

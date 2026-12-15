@@ -138,7 +138,9 @@ class Poller:
             except Exception as exc:
                 logger.warning("Triage failed for email %s: %s", row["id"], exc)
                 self.store.set_triage_error(row["id"], str(exc))
-                break  # model likely unreachable; try again next pass
+                if _model_down(exc):
+                    break  # every email would fail the same way; try again next pass
+                continue   # this email's reply was unusable: move on to the others
             self.store.set_triage(row["id"], result)
             done += 1
             if (not row.get("notified") and row.get("status") == "open"
@@ -165,14 +167,20 @@ class Poller:
         added = 0
         for folder in dict.fromkeys((*ms.folders, *ms.history_folders)):
             key = f"history_done:{folder}"
-            if self.store.get_kv(key) == str(ms.history_days):
+            # Folders the normal sync doesn't read (Archive) are checked every time, for
+            # recent mail too, so something filed there today still reaches All mail.
+            only_here = folder not in ms.folders
+            if self.store.get_kv(key) == str(ms.history_days) and not only_here:
+                continue
+            if self.store.get_kv(key) == "missing":
                 continue
             try:
                 known = self.store.known_message_ids()
-                items = self.mail.fetch_history(known, folder, self.HISTORY_BATCH)
+                items = self.mail.fetch_history(known, folder, self.HISTORY_BATCH, include_recent=only_here)
             except Exception as exc:  # a missing Archive folder is fine
                 logger.info("History import skipped %s: %s", folder, exc)
-                self.store.set_kv(key, str(ms.history_days))
+                if "No folder named" in str(exc):
+                    self.store.set_kv(key, "missing")
                 continue
             for item in items:
                 if self.store.add_email(item, history=True):
@@ -250,6 +258,15 @@ def _age(row: dict) -> dt.timedelta:
         return dt.timedelta(0)
 
 
+def _model_down(exc: Exception) -> bool:
+    """Ollama unreachable, timing out, or answering with an error (e.g. model not found)."""
+    import requests
+    from ollama_client import OllamaError
+    if isinstance(exc, requests.RequestException):
+        return True
+    return isinstance(exc, OllamaError) and str(exc).startswith(("Could not reach", "Ollama returned"))
+
+
 def wait_text(received_at: str, now: Optional[dt.datetime] = None) -> str:
     try:
         then = dt.datetime.fromisoformat(received_at)
@@ -291,7 +308,7 @@ def build_digest(store: Store, local_now: dt.datetime, details: bool = True) -> 
     if len(waiting) > 3:
         lines.append(f"  …and {len(waiting) - 3} more")
     if due:
-        lines.append(f"Due soon: " + "; ".join(f"{r['subject']} ({r['due_date']})" for r in due[:3]))
+        lines.append("Due soon: " + "; ".join(f"{r['subject']} ({r['due_date']})" for r in due[:3]))
     for j in stuck[:3]:
         lines.append(f"• Job: {j['title']}: {j['stuck']}")
     lines.append(f"{len(new)} new in the last 24 hours.")

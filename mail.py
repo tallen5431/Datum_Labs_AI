@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import email
+import email.policy
 import html
 import imaplib
 import re
@@ -115,29 +116,62 @@ def get_attachments(raw: bytes) -> List[tuple]:
 
 
 def _iso_date(raw: Optional[str]) -> str:
+    """The Date header in UTC. A missing, broken or far-future date (spam uses year 9999)
+    counts as now, so it can't crash a sync or sit at the top of the inbox forever."""
+    now = dt.datetime.now(dt.timezone.utc)
     try:
         d = parsedate_to_datetime(raw) if raw else None
-    except (TypeError, ValueError):
+        if d is not None:
+            if d.tzinfo is None:
+                d = d.replace(tzinfo=dt.timezone.utc)
+            d = d.astimezone(dt.timezone.utc)
+    except (TypeError, ValueError, OverflowError, IndexError):
         d = None
-    if d is None:
-        d = dt.datetime.now(dt.timezone.utc)
-    if d.tzinfo is None:
-        d = d.replace(tzinfo=dt.timezone.utc)
-    return d.astimezone(dt.timezone.utc).isoformat()
+    if d is None or d > now + dt.timedelta(days=1):
+        d = now
+    return d.isoformat()
+
+
+def placeholder_id(folder: str, uid: str) -> str:
+    """A stand-in Message-ID for mail that has none. UIDs repeat between folders, so the
+    folder is part of it (INBOX keeps the original form so existing rows still match)."""
+    if folder == "INBOX":
+        return f"<uid-{uid}@local>"
+    return f"<uid-{re.sub(r'[^A-Za-z0-9]+', '_', folder)}-{uid}@local>"
+
+
+def _headers(raw: bytes) -> Message:
+    """Headers parsed with the modern policy, which also reads raw UTF-8 ('Café order')
+    that the old parser turns into garbage."""
+    try:
+        return email.message_from_bytes(raw, policy=email.policy.default)
+    except Exception:
+        return email.message_from_bytes(raw)
+
+
+def _h(hdrs: Message, msg: Message, name: str) -> str:
+    try:
+        v = hdrs.get(name)
+        if v is not None:
+            return str(v).strip()
+    except Exception:
+        pass
+    return _decode(msg.get(name)).strip()
 
 
 def parse_message(uid: str, raw: bytes, folder: str = "INBOX") -> MailItem:
     msg = email.message_from_bytes(raw)
-    name, addr = parseaddr(_decode(msg.get("From")))
-    message_id = (msg.get("Message-ID") or "").strip() or f"<uid-{uid}@local>"
+    hdrs = _headers(raw)
+    name, addr = parseaddr(_h(hdrs, msg, "From"))
+    message_id = (msg.get("Message-ID") or "").strip() or placeholder_id(folder, uid)
     return MailItem(
         uid=uid,
         message_id=message_id,
-        subject=_decode(msg.get("Subject")) or "(no subject)",
+        subject=_h(hdrs, msg, "Subject") or "(no subject)",
         sender_name=name or addr,
         sender_email=addr.lower(),
-        to=", ".join(a for _, a in getaddresses([_decode(msg.get("To"))]) if a),
-        cc=", ".join(a for _, a in getaddresses([_decode(msg.get("Cc"))]) if a),
+        to=", ".join(a for _, a in getaddresses([_h(hdrs, msg, "To")]) if a),
+        cc=", ".join(a for _, a in getaddresses([_h(hdrs, msg, "Cc")]) if a),
         date=_iso_date(msg.get("Date")),
         body=extract_body(msg),
         references=" ".join(filter(None, [(msg.get("References") or "").strip(), message_id])),
@@ -152,9 +186,10 @@ _MSGID = re.compile(r"<[^<>\s]+>")
 def parse_sent_headers(raw: bytes) -> dict:
     """What matching needs from one sent message: the ids it answers, recipients, subject, date."""
     msg = email.message_from_bytes(raw)
+    hdrs = _headers(raw)
     ids = set(_MSGID.findall((msg.get("In-Reply-To") or "") + " " + (msg.get("References") or "")))
-    to = {a.lower() for _, a in getaddresses([_decode(msg.get("To")), _decode(msg.get("Cc"))]) if a}
-    return {"ids": ids, "to": to, "subject": _decode(msg.get("Subject")), "date": _iso_date(msg.get("Date"))}
+    to = {a.lower() for _, a in getaddresses([_h(hdrs, msg, "To"), _h(hdrs, msg, "Cc")]) if a}
+    return {"ids": ids, "to": to, "subject": _h(hdrs, msg, "Subject"), "date": _iso_date(msg.get("Date"))}
 
 
 class MailClient:
@@ -192,27 +227,57 @@ class MailClient:
             if typ != "OK":
                 raise RuntimeError(f"IMAP search failed: {data!r}")
             uids = [u.decode() for u in (data[0] or b"").split()]
-            for uid in reversed(uids):
+            for uid in sorted(self._unknown(conn, uids, skip, folder), key=int, reverse=True):
                 if len(items) >= self.s.max_per_sync:
                     break
-                typ, hdr = conn.uid("fetch", uid, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
-                mid = ""
-                if typ == "OK" and hdr and isinstance(hdr[0], tuple):
-                    mid = email.message_from_bytes(hdr[0][1]).get("Message-ID", "").strip()
-                if (mid or f"<uid-{uid}@local>") in skip:
-                    continue
-                typ, msg_data = conn.uid("fetch", uid, "(BODY.PEEK[])")
-                if typ != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
-                    logger.warning("Could not fetch UID %s in %s", uid, folder)
-                    continue
-                items.append(parse_message(uid, msg_data[0][1], folder))
+                item = self._fetch_one(conn, uid, folder)
+                if item:
+                    items.append(item)
         finally:
             self._logout(conn)
         return items
 
-    def fetch_history(self, skip_message_ids: set, folder: str, limit: int = 100) -> List[MailItem]:
+    def _unknown(self, conn, uids: List[str], skip: set, folder: str) -> List[str]:
+        """The UIDs whose Message-ID we don't have yet, asking a few hundred at a time."""
+        new_uids = []
+        for start in range(0, len(uids), 400):
+            chunk = uids[start:start + 400]
+            typ, data = conn.uid("fetch", ",".join(chunk), "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+            if typ != "OK":
+                continue
+            for part in data or []:
+                if not (isinstance(part, tuple) and len(part) > 1):
+                    continue
+                m = re.search(rb"UID (\d+)", part[0])
+                if not m:
+                    continue
+                uid = m.group(1).decode()
+                mid = (email.message_from_bytes(part[1]).get("Message-ID") or "").strip()
+                if (mid or placeholder_id(folder, uid)) not in skip:
+                    new_uids.append(uid)
+        return new_uids
+
+    def _fetch_one(self, conn, uid: str, folder: str) -> Optional[MailItem]:
+        """One whole message, or None if it can't be fetched or read (one bad email must
+        never stop the rest of the folder from syncing)."""
+        try:
+            typ, msg_data = conn.uid("fetch", uid, "(BODY.PEEK[])")
+            if typ != "OK" or not msg_data or not isinstance(msg_data[0], tuple):
+                logger.warning("Could not fetch UID %s in %s", uid, folder)
+                return None
+            return parse_message(uid, msg_data[0][1], folder)
+        except (imaplib.IMAP4.abort, OSError):
+            raise   # the connection itself is gone
+        except Exception as exc:
+            logger.warning("Skipped unreadable email UID %s in %s: %s", uid, folder, exc)
+            return None
+
+    def fetch_history(self, skip_message_ids: set, folder: str, limit: int = 100,
+                      include_recent: bool = False) -> List[MailItem]:
         """Older messages (history_days back, before the normal lookback window), newest
-        first, not already known. Used to fill All mail; nothing here is summarized."""
+        first, not already known. Used to fill All mail; nothing here is summarized.
+        include_recent: no lower bound on age, for folders (like Archive) that the normal
+        sync doesn't read."""
         if self.s.history_days <= self.s.lookback_days:
             return []
         today = dt.date.today()
@@ -223,27 +288,14 @@ class MailClient:
             typ, _ = conn.select(_quote(folder), readonly=True)
             if typ != "OK":
                 raise RuntimeError(f"No folder named {folder!r}")
-            typ, data = conn.uid("search", None, "SINCE", since, "BEFORE", self._since())
+            criteria = ["SINCE", since] if include_recent else ["SINCE", since, "BEFORE", self._since()]
+            typ, data = conn.uid("search", None, *criteria)
             uids = [u.decode() for u in (data[0] or b"").split()] if typ == "OK" else []
-            # Which of these do we already have? Ask for every Message-ID in a few requests.
-            new_uids = []
-            for start in range(0, len(uids), 400):
-                chunk = uids[start:start + 400]
-                typ, data = conn.uid("fetch", ",".join(chunk), "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
-                for part in data or []:
-                    if not (isinstance(part, tuple) and len(part) > 1):
-                        continue
-                    m = re.search(rb"UID (\d+)", part[0])
-                    if not m:
-                        continue
-                    uid = m.group(1).decode()
-                    mid = (email.message_from_bytes(part[1]).get("Message-ID") or "").strip()
-                    if (mid or f"<uid-{uid}@local>") not in skip_message_ids:
-                        new_uids.append(uid)
+            new_uids = self._unknown(conn, uids, skip_message_ids, folder)
             for uid in sorted(new_uids, key=int, reverse=True)[:limit]:
-                typ, msg_data = conn.uid("fetch", uid, "(BODY.PEEK[])")
-                if typ == "OK" and msg_data and isinstance(msg_data[0], tuple):
-                    items.append(parse_message(uid, msg_data[0][1], folder))
+                item = self._fetch_one(conn, uid, folder)
+                if item:
+                    items.append(item)
         finally:
             self._logout(conn)
         return items
@@ -259,7 +311,7 @@ class MailClient:
             if typ != "OK" or not data or not isinstance(data[0], tuple):
                 raise RuntimeError("That email is no longer in Zoho (moved or deleted?)")
             raw = data[0][1]
-            if message_id and not message_id.startswith("<uid-"):
+            if message_id and not message_id.startswith("<uid-"):  # placeholder: nothing to check
                 found = (email.message_from_bytes(raw).get("Message-ID") or "").strip()
                 if found and found != message_id:
                     raise RuntimeError("That email has moved in Zoho; open it there instead")

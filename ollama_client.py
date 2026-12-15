@@ -49,6 +49,8 @@ class OllamaClient:
     def chat(self, messages: List[Dict[str, str]], json_mode: bool = False,
              temperature: float = 0.2, stats: Dict[str, Any] | None = None) -> str:
         """Reply text. Pass a dict as `stats` to get Ollama's token counts and timings."""
+        if stats is not None:
+            stats["model"] = self.model   # so a failed call is logged under the model that failed
         payload: Dict[str, Any] = {
             "model": self.model,
             "messages": messages,
@@ -80,11 +82,6 @@ class OllamaClient:
         content = (data.get("message") or {}).get("content", "")
         # Some models still wrap output in <think> tags; drop them.
         return re.sub(r"<think>.*?</think>", "", content, flags=re.S).strip()
-
-    def chat_json(self, messages: List[Dict[str, str]]) -> Dict[str, Any]:
-        text = self.chat(messages, json_mode=True)
-        return parse_json_reply(text)
-
 
 def parse_json_reply(text: str) -> Dict[str, Any]:
     """Pull a JSON object out of a model reply, tolerating code fences/prose."""

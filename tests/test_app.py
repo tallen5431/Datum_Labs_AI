@@ -91,7 +91,7 @@ class FakeMail:
     history = ()
     raw_by_uid = {}
 
-    def fetch_history(self, skip, folder, limit=100):
+    def fetch_history(self, skip, folder, limit=100, include_recent=False):
         items = [parse_message(f"{folder}-h{i}", r, folder) for i, r in enumerate(self.history)]
         return [i for i in items if i.message_id not in skip][:limit]
 
@@ -205,6 +205,7 @@ def test_basic_auth(tmp_path):
     c = app.test_client()
     assert c.get("/").status_code == 401
     assert c.get("/healthz").status_code == 200
+    assert c.get("/manifest.webmanifest").status_code == 200   # phones fetch it without the login
     import base64
     ok = {"Authorization": "Basic " + base64.b64encode(b"tj:pw").decode()}
     assert c.get("/", headers=ok).status_code == 200
@@ -673,7 +674,7 @@ def test_guard_facts_keeps_figures_the_owner_gave():
 
 
 def test_draft_flags_attachment_and_invented_progress():
-    flags = draft_flags("Please find it attached. We're moving forward with production.", True, "no files")
+    flags = draft_flags("Please find it attached. We're moving forward with production.")
     assert any("attached" in f for f in flags)
     assert any("progress" in f for f in flags)
 
@@ -732,10 +733,10 @@ def test_follow_up_in_same_thread_closes_older_one(ctx):
 
 
 def test_draft_flags_name_only_ending_and_more_invented_progress():
-    flags = draft_flags("Hi Chroe,\n\nI've been working on the model.\n\nTJ Allen\nDatum Labs", True)
+    flags = draft_flags("Hi Chroe,\n\nI've been working on the model.\n\nTJ Allen\nDatum Labs")
     assert any("sign-off" in f for f in flags)
     assert any("progress" in f for f in flags)
-    assert not any("sign-off" in f for f in draft_flags("Hi Jo,\n\nThanks for the photos.", True))
+    assert not any("sign-off" in f for f in draft_flags("Hi Jo,\n\nThanks for the photos."))
 
 
 def test_rule_flag_only_when_the_model_actually_disagreed(tmp_path):
@@ -1112,7 +1113,7 @@ def test_no_sender_never_groups_into_one_job(tmp_path):
     b, _ = _put(store, "Quote request: B", sender="")
     jobs_mod.assign_pending(store)
     assert store.jobs() == [] and store.get(a)["job_id"] == 0 and store.get(b)["job_id"] == 0
-    assert store.open_job_for("") is None
+    assert store.open_jobs_for("") == []
 
 
 def test_second_part_gets_its_own_job_and_replies_follow_their_thread(tmp_path):
@@ -1148,15 +1149,14 @@ def test_stale_note_is_not_used_after_a_stage_change():
 
 def test_progress_claims_checked_against_the_job_stage():
     t = "Good news: we've finished printing your caps and they're on their way."
-    assert any("progress" in f for f in draft_flags(t, False, job_stage="quote requested"))
-    assert not any("progress" in f for f in draft_flags(t, False, job_stage="shipped"))
-    assert not any("progress" in f for f in draft_flags("It will be a durable 3D printed plastic part.", False,
+    assert any("progress" in f for f in draft_flags(t, job_stage="quote requested"))
+    assert not any("progress" in f for f in draft_flags(t, job_stage="shipped"))
+    assert not any("progress" in f for f in draft_flags("It will be a durable 3D printed plastic part.",
                                                          job_stage="quote requested"))
 
 
 def test_attachment_claim_flagged_even_when_customer_sent_files():
-    flags = draft_flags("I've attached photos of the finished caps.", False,
-                        source="Attachments (1): part.jpg", owner_text="")
+    flags = draft_flags("I've attached photos of the finished caps.", owner_text="")
     assert any("attached" in f for f in flags)
 
 
@@ -1199,7 +1199,7 @@ def test_new_job_by_hand_starts_today(ctx):
     eid = store.inbox()[0]["id"] if store.inbox() else store.all_mail()[0]["id"]
     app.test_client().post(f"/email/{eid}/job", data={"job": "new"})
     [job] = store.jobs()
-    assert jobs_mod.days_since(job["stage_changed_at"]) == 0 and jobs_mod.stuck_reason(job) is None
+    assert jobs_mod.stuck_reason(job) is None
 
 
 # --- Quote calculator -------------------------------------------------------------
@@ -1436,3 +1436,28 @@ def test_late_backup_time_still_runs_every_day(ctx):
         if poller.maybe_backup(t):
             days.add(t.date())
     assert len(days) >= 9
+
+
+# --- Cleanup review ---
+def test_safe_next_refuses_tricks_browsers_treat_as_another_site():
+    for bad in ["/\\evil.com", "/\t/evil.com", "/ /evil.com", "/\x00x", "//evil.com", "http://evil.com", ""]:
+        assert safe_next(bad) == "", bad
+    assert safe_next("/jobs/3?x=1") == "/jobs/3?x=1"
+
+
+def test_odd_page_and_job_numbers_do_not_crash(ctx):
+    app, store, mail, llm, sent = ctx
+    c = app.test_client()
+    assert c.get("/inbox?view=all&page=99999999999999999999").status_code == 200
+    app.config["POLLER"].sync_once()
+    eid = store.all_mail()[0]["id"]
+    r = c.post(f"/email/{eid}/job", data={"job": "\u0663\u0664"})          # Arabic-Indic digits
+    assert r.status_code in (302, 303)
+    r = c.post(f"/email/{eid}/job", data={"job": "9" * 40})
+    assert r.status_code in (302, 303)
+
+
+def test_fmt_handles_dates_and_times():
+    from config import fmt
+    assert fmt(dt.date(2026, 12, 5), "%a %b %-d") == "Sat Dec 5"
+    assert fmt(dt.datetime(2026, 12, 5, 0, 7), "%-I:%M %p") == "12:07 AM"

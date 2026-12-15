@@ -178,3 +178,13 @@ def load_settings() -> Settings:
             history_folders=_list("MAIL_HISTORY_FOLDERS", "Archive"),
         ),
     )
+
+
+def fmt(d, pattern: str) -> str:
+    """strftime that also understands %-d and %-I (no leading zero) on Windows, where the
+    C library rejects them."""
+    pattern = pattern.replace("%-d", str(d.day))
+    if "%-I" in pattern:
+        pattern = pattern.replace("%-I", str(d.hour % 12 or 12))
+    return d.strftime(pattern)
+
